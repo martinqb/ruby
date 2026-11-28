@@ -136,6 +136,7 @@ object ModelCatalog {
 
     /** The bigger models, for "My PC with Ollama" (pull each first on the PC with "ollama pull <model>"). */
     fun pcSuggestions(personalBuild: Boolean): List<PcSuggestion> = listOf(
+        PcSuggestion("qwen3:8b", "Qwen 3 8B"),
         PcSuggestion("qwen3.5:9b", "Qwen 3.5 9B"),
         PcSuggestion("gemma4:e4b", "Gemma 4 E4B"),
         PcSuggestion(

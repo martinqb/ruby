@@ -12,7 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.martin.ruby.ai.AiEngine
 import com.martin.ruby.ai.AiSettings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.martin.ruby.ai.models.LocalModels
+import com.martin.ruby.ai.models.LocalNetworkPermission
+import com.martin.ruby.ai.models.RemoteEndpoint
 import com.martin.ruby.ai.models.LocalServer
 import com.martin.ruby.ai.models.ModelCatalog
 import com.martin.ruby.ai.models.ModelChoices
@@ -34,6 +38,12 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val states by LocalModels.states.collectAsState()
     val server by LocalServer.status.collectAsState()
     var keys by remember { mutableStateOf(emptySet<String>()) }
+    // Android 17+: "Local network access", asked for the first time Ruby reaches the PC.
+    val askLocalNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        SensingLog.add("Models: local network access " + if (granted) "allowed." else "not allowed.")
+    }
+    fun needsLocalNetwork(e: RemoteEndpoint): Boolean =
+        LocalNetworkPermission.neededFor(e.baseUrl) && !LocalNetworkPermission.granted(context)
     var freeBytes by remember { mutableStateOf(0L) }
 
     // While the screen is open: download progress, free space and memory, once a second.
@@ -104,6 +114,7 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
         },
         onChooseRemote = { e ->
+            if (needsLocalNetwork(e)) askLocalNetwork.launch(LocalNetworkPermission.NAME)
             scope.launch {
                 store.chooseRemote(e.id)
                 AiSettings(context).save(AiEngine.REMOTE)
@@ -119,7 +130,10 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
         },
         onRemoveRemote = { e -> scope.launch { store.removeRemote(e.id) } },
         onTest = { e, typedKey ->
-            ModelCatalog.baseUrlProblem(e.baseUrl) ?: try {
+            if (ModelCatalog.baseUrlProblem(e.baseUrl) == null && needsLocalNetwork(e)) {
+                askLocalNetwork.launch(LocalNetworkPermission.NAME)
+                LocalNetworkPermission.ASK
+            } else ModelCatalog.baseUrlProblem(e.baseUrl) ?: try {
                 val key = typedKey ?: store.loadKey(e.id)
                 val chat = OpenAiChat(e.baseUrl, key, e.model, e.name)
                 val connected = chat.testConnection()
@@ -130,6 +144,12 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 }
             } catch (err: ClaudeChat.ChatError) {
                 err.message ?: "It didn't work."
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                // Never a crash: the real error, on screen.
+                SensingLog.add("Models: Test connection failed: $err")
+                "It didn't work: ${err.message ?: err.javaClass.simpleName}"
             }
         },
         onBack = onBack,

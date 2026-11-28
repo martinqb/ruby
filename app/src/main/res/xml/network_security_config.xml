@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain http:// stays off for the whole internet. It's allowed only for the phone itself, where the
+  on-phone model server (llama.cpp) listens. A network security config can't name address ranges,
+  so plain http:// to the user's PC on the home network (192.168.x.x, 10.x.x.x, 172.16-31.x.x) or
+  Tailscale (100.64-127.x.x) goes through Ruby's own small connection for those addresses only
+  (LanHttp.kt), which refuses any other address.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

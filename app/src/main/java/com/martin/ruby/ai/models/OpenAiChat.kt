@@ -143,16 +143,33 @@ class OpenAiChat(
         }
     }
 
-    private fun open(url: String, method: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
+    /**
+     * A connection to [url]. Plain http:// goes only to the user's own network (their PC on home
+     * Wi-Fi or Tailscale), through [LanHttpConnection]; the phone itself and https:// use Android's
+     * own. Throws [ClaudeChat.ChatError] for http:// anywhere else. Call it off the main thread.
+     */
+    private fun open(url: String, method: String): HttpURLConnection {
+        val u = try {
+            URL(url)
+        } catch (e: java.net.MalformedURLException) {
+            throw ClaudeChat.ChatError("That address won't work: ${e.message}", e)
+        }
+        val lan = try {
+            LocalAddress.cleartextTarget(u)
+        } catch (e: IOException) {
+            throw ClaudeChat.ChatError(e.message ?: "Couldn't reach $label.", e)
+        }
+        val connection = lan?.let { LanHttpConnection(u, it) } ?: (u.openConnection() as HttpURLConnection)
+        return connection.apply {
             requestMethod = method
-            connectTimeout = 10_000
+            connectTimeout = 15_000
             readTimeout = readTimeoutMs
             setRequestProperty("Accept", "application/json, text/event-stream")
             if (!apiKey.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
             // OpenRouter asks apps to name themselves; a generic name, nothing about the user.
             setRequestProperty("X-Title", "Ruby")
         }
+    }
 
     /**
      * Sends one request. If the coroutine is cancelled (the user's Cancel, or no first token in
@@ -213,18 +230,29 @@ class OpenAiChat(
         }
     }
 
-    private fun unreachable(e: IOException) = ClaudeChat.ChatError(
-        when (e) {
+    /** What went wrong, in words, with Android's own reason after it (so the real error shows on screen). */
+    private fun unreachable(e: IOException): ClaudeChat.ChatError {
+        SensingLog.add("Models: $label: ${e.javaClass.simpleName}: ${e.message}")
+        val what = when (e) {
             is ConnectException, is UnknownHostException ->
                 if (local) "The on-phone model isn't running. Try again in a moment." else "Couldn't reach $label. Check the address and that it's on."
             is SocketTimeoutException -> "$label took too long to answer."
             else -> "Lost the connection to $label."
-        },
-        e,
-    )
+        }
+        return ClaudeChat.ChatError(what + reason(e), e)
+    }
+
+    private fun reason(e: Throwable): String {
+        val text = e.message?.takeIf { it.isNotBlank() } ?: return " (${e.javaClass.simpleName})"
+        return " (${text.take(200)})"
+    }
 
     private fun httpProblem(code: Int, body: String?): String {
         SensingLog.add("Models: $label answered $code: ${body?.take(300)}")
+        return httpWords(code) + errorDetail(body)?.let { " It said: \"$it\"" }.orEmpty()
+    }
+
+    private fun httpWords(code: Int): String {
         return when (code) {
             401, 403 -> "$label refused the API key."
             404 -> "$label doesn't know the model \"$model\" (or the address is wrong)."
@@ -409,6 +437,22 @@ class OpenAiChat(
             val t = json.optJSONObject("timings") ?: return null
             val n = t.optInt("prompt_n", -1).takeIf { it >= 0 } ?: return null
             return Usage(n + t.optInt("cache_n", 0).coerceAtLeast(0))
+        }
+
+        /** The service's own error text ({"error": {"message": ...}} or {"error": "..."}), or the start of the body. */
+        fun errorDetail(body: String?): String? {
+            val b = body?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val json = try {
+                JSONObject(b)
+            } catch (e: org.json.JSONException) {
+                return b.take(200)
+            }
+            val err = json.opt("error")
+            return when (err) {
+                is JSONObject -> err.optString("message").takeIf { it.isNotBlank() }
+                is String -> err.takeIf { it.isNotBlank() }
+                else -> json.optString("message").takeIf { it.isNotBlank() }
+            }?.take(200)
         }
 
         fun parseModelIds(body: String): List<String> = try {

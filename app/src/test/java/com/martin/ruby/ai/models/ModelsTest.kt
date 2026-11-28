@@ -58,8 +58,8 @@ class ModelsTest {
         assertTrue(retired.all { it.retired && it.note == ModelCatalog.RETIRED_NOTE })
         assertEquals(listOf("Qwen 3.5 9B"), ModelCatalog.retiredPresets(personalBuild = false).map { it.name })
         val mine = ModelCatalog.pcSuggestions(personalBuild = true).map { it.model }
-        assertEquals(listOf("qwen3.5:9b", "gemma4:e4b", "hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M"), mine)
-        assertEquals(listOf("qwen3.5:9b", "gemma4:e4b"), ModelCatalog.pcSuggestions(personalBuild = false).map { it.model })
+        assertEquals(listOf("qwen3:8b", "qwen3.5:9b", "gemma4:e4b", "hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M"), mine)
+        assertEquals(listOf("qwen3:8b", "qwen3.5:9b", "gemma4:e4b"), ModelCatalog.pcSuggestions(personalBuild = false).map { it.model })
     }
 
     @Test
@@ -344,6 +344,6 @@ class ModelsTest {
     fun aServiceThatIsntThere_saysSoPlainly() = runBlocking {
         val e = runCatching { OpenAiChat("http://127.0.0.1:9/v1", null, "m", "My PC").reply("SYS", ask, null) {} }.exceptionOrNull()
         assertTrue(e is ClaudeChat.ChatError)
-        assertEquals("Couldn't reach My PC. Check the address and that it's on.", e!!.message)
+        assertTrue(e!!.message, e.message!!.startsWith("Couldn't reach My PC. Check the address and that it's on. ("))
     }
 }

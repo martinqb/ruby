@@ -89,6 +89,9 @@ object ModelEngine {
                 if (e.model.isBlank()) throw ClaudeChat.ChatError("${e.name} needs a model name. Add it on the Models screen.")
                 val key = store.loadKey(e.id)
                 if (e.needsKey && key.isNullOrBlank()) throw ClaudeChat.ChatError("${e.name} needs an API key. Add it on the Models screen.")
+                if (LocalNetworkPermission.neededFor(e.baseUrl) && !LocalNetworkPermission.granted(context)) {
+                    throw ClaudeChat.ChatError(LocalNetworkPermission.ASK.replace("when Android asks", "on the Models screen (Test connection)"))
+                }
                 val chat = OpenAiChat(e.baseUrl, key, e.model, "${e.model} on ${e.name}")
                 Ready(chat, "${e.model} on ${e.name}", toolsFor(store, ModelChoices.remoteKey(e), choices, chat), lite = false)
             }
