@@ -50,10 +50,12 @@ class ModelStore(context: Context) {
     }
 
     private val presets = ModelCatalog.localPresets(BuildConfig.PERSONAL_BUILD)
+    private val retired = ModelCatalog.retiredPresets(BuildConfig.PERSONAL_BUILD)
 
     val choices: Flow<ModelChoices> = app.dataStore.data.map { p ->
         ModelChoices(
-            local = presets + decodeLocal(p[Keys.CUSTOM_LOCAL]),
+            // Former presets only while their file is still on the phone, so it can be used or deleted.
+            local = presets + retired.filter { LocalModels.file(app, it).exists() } + decodeLocal(p[Keys.CUSTOM_LOCAL]),
             remote = p[Keys.REMOTE]?.let(::decodeRemote) ?: ModelCatalog.REMOTE_PRESETS,
             chosenLocal = p[Keys.CHOSEN_LOCAL],
             chosenRemote = p[Keys.CHOSEN_REMOTE],
@@ -126,7 +128,7 @@ class ModelStore(context: Context) {
 
         fun encodeLocal(list: List<LocalModel>): String = JSONArray().apply {
             list.forEach { m ->
-                put(JSONObject().put("id", m.id).put("name", m.name).put("url", m.url).put("file", m.fileName).put("bytes", m.bytes ?: -1))
+                put(JSONObject().put("id", m.id).put("name", m.name).put("url", m.url).put("file", m.fileName).put("bytes", m.bytes ?: -1).put("runtime", m.runtime.name))
             }
         }.toString()
 
@@ -137,6 +139,7 @@ class ModelStore(context: Context) {
                 LocalModel(
                     id = o.getString("id"), name = o.getString("name"), url = o.getString("url"), fileName = o.getString("file"),
                     bytes = o.optLong("bytes", -1).takeIf { it > 0 }, custom = true,
+                    runtime = Runtime.entries.firstOrNull { it.name == o.optString("runtime") } ?: Runtime.LLAMA_CPP,
                 )
             }
         } catch (e: org.json.JSONException) {

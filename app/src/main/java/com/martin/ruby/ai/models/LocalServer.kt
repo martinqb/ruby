@@ -57,7 +57,13 @@ object LocalServer {
     fun available(context: Context) = program(context).exists()
 
     /** Makes sure [model] is loaded and answering. Throws [IllegalStateException] with a reason to show. */
-    suspend fun ensure(context: Context, model: LocalModel) = lock.withLock {
+    suspend fun ensure(context: Context, model: LocalModel) {
+        // One on-phone model at a time: a LiteRT-LM model lets go of its memory first.
+        LiteRtRunner.stop()
+        ensureServer(context, model)
+    }
+
+    private suspend fun ensureServer(context: Context, model: LocalModel) = lock.withLock {
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
             if (modelId == model.id && process?.isAlive == true && healthy()) {
@@ -71,13 +77,14 @@ object LocalServer {
             key = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             val log = File(app.cacheDir, "llama-server.log")
             val libs = app.applicationInfo.nativeLibraryDir
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8) - 1
+            val threads = java.lang.Runtime.getRuntime().availableProcessors().coerceIn(2, 8) - 1
             val command = listOf(
                 program(app).path,
                 "-m", file.path,
                 "--host", "127.0.0.1", "--port", PORT.toString(),
                 "--api-key", key,
-                "-c", "8192",
+                // Ruby's lite prompt for on-phone models is short; a smaller context needs less memory.
+                "-c", "4096",
                 "-t", threads.toString(),
                 "--jinja",
                 "--reasoning-budget", "0",
@@ -115,8 +122,19 @@ object LocalServer {
         }
     }
 
-    /** Stops the model and frees its memory. */
-    suspend fun stop() = lock.withLock { withContext(Dispatchers.IO) { stopLocked() } }
+    /** Stops every on-phone model (llama.cpp's server and LiteRT-LM) and frees their memory. */
+    suspend fun stop() {
+        stopServer()
+        LiteRtRunner.stop()
+    }
+
+    /** Stops only llama.cpp's server. */
+    suspend fun stopServer() = lock.withLock { withContext(Dispatchers.IO) { stopLocked() } }
+
+    /** What the on-phone model is doing, from either runtime, for the Models screen. */
+    internal fun report(status: Status) {
+        _status.value = status
+    }
 
     /** For callers outside coroutines (switching engines). */
     fun stopSoon() {
@@ -129,10 +147,10 @@ object LocalServer {
             p.destroy()
             if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly()
             SensingLog.add("Models: on-phone model stopped (memory freed).")
+            _status.value = Status.Off
         }
         process = null
         modelId = null
-        _status.value = Status.Off
     }
 
     /** Used again: put off the idle stop. */
@@ -141,7 +159,7 @@ object LocalServer {
         idle = scope.launch {
             delay(IDLE_MS)
             SensingLog.add("Models: on-phone model unused for 15 minutes; stopping it.")
-            stop()
+            stopServer()
         }
     }
 

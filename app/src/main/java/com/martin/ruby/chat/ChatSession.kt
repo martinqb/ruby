@@ -27,7 +27,13 @@ import java.time.ZoneId
 import kotlinx.coroutines.flow.first
 import com.martin.ruby.voice.VoiceSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +44,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * Waiting for an on-phone model: [loading] it ("Loading Gemma 4 E2B…"), or for its first token
+ * ("Thinking…"), since [since] (SystemClock.elapsedRealtime).
+ */
+data class Waiting(val since: Long, val loading: String? = null)
 
 /** What the chat screen shows. */
 data class ChatUi(
@@ -57,6 +69,8 @@ data class ChatUi(
      * this one?". Answered with [ChatSession.useClaudeForOffer] or [ChatSession.declineOffer].
      */
     val claudeOffer: String? = null,
+    /** An on-phone model is loading or hasn't started answering yet: "Thinking…" with a timer and Cancel. */
+    val waiting: Waiting? = null,
 ) {
     /** Whether the chat can be used: Free mode needs no key. */
     val canChat: Boolean get() = hasKey == true || engine != AiEngine.CLAUDE
@@ -188,6 +202,20 @@ object ChatSession {
 
     fun dismissError() = _ui.update { it.copy(error = null) }
 
+    /** The reply being worked on, so Cancel can stop it. */
+    private var replyJob: Job? = null
+
+    /** Cancel while an on-phone model is loading or thinking: stops it, and Ruby says nothing more. */
+    fun cancelReply() {
+        val job = replyJob ?: return
+        SensingLog.add("Chat: the user cancelled the reply.")
+        VoiceSession.stopSpeaking()
+        job.cancel(CancellationException(CANCELLED))
+        VoiceSession.showNote("Stopped.")
+    }
+
+    private const val CANCELLED = "Cancelled by the user"
+
     /** Debug builds only: the next message is sent with a changed tool list (see [ClaudeChat.reply]). */
     @Volatile var breakNextMessage = false
 
@@ -208,7 +236,7 @@ object ChatSession {
             )
         }
 
-        scope.launch {
+        replyJob = scope.launch {
             val memory = MemoryStore(appContext)
             // Radio commands are done on the phone, in either engine, without asking any AI.
             val radioCommand = RadioCommands.parse(
@@ -231,28 +259,38 @@ object ChatSession {
                 saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply)
                 return@launch
             }
-            // Look before saving the new message, so it doesn't find itself.
+            // Look before saving the new message, so it doesn't find itself. Recall is the same
+            // whichever engine answers; the lite prompt only sends fewer of what it found.
             val memories = recall(memory, message)
             saveToMemory(memory, MemoryMessage.ROLE_USER, message)
+            val engine = AiSettings(appContext).current()
+            // On-phone models get the lite prompt: at most a couple of notes, and the reminder
+            // and place lists only when the message is about reminders.
+            val lite = engine == AiEngine.LOCAL
+            val reminderTalk = !lite || ModelEngine.aboutReminders(message)
+            val sentMemories = if (lite) memories.take(ModelEngine.LITE_NOTES) else memories
+            // The date and time go with every message, for every engine.
             val now = "${ReminderText.time(System.currentTimeMillis())} (${ZoneId.systemDefault().id})"
             val turn = ChatTurn(
                 fromUser = true,
                 text = message,
                 // The reminders as they are right now, so Ruby never goes by stale tool results.
                 sent = ClaudeChat.compose(
-                    message, label, now, currentReminders(appContext), currentPlaces(appContext), MemoryRecall.formatRecalled(memories),
+                    message, label, now,
+                    if (reminderTalk) currentReminders(appContext) else null,
+                    if (reminderTalk) currentPlaces(appContext) else null,
+                    MemoryRecall.formatRecalled(sentMemories),
                     radio = Radio.note(),
                 ),
-                memoriesUsed = memories.size,
+                memoriesUsed = sentMemories.size,
             )
             _ui.update { it.copy(turns = it.turns.dropLast(1) + turn) }
             VoiceSession.replyStarted(speak)
             try {
-                val engine = AiSettings(appContext).current()
                 if (engine == AiEngine.FREE) {
                     replyFree(appContext, memory, message, turn)
                 } else if (engine.usesModelsScreen) {
-                    replyWithModel(appContext, memory, engine)
+                    replyWithModel(appContext, memory, engine, message)
                 } else {
                     replyWithClaude(appContext, memory, _ui.value.turns, note = null)
                 }
@@ -261,6 +299,7 @@ object ChatSession {
                 VoiceSession.replyFailed(e.message ?: "I couldn't answer.")
                 _ui.update { it.copy(error = e.message) }
             } catch (e: CancellationException) {
+                if (e.message == CANCELLED) VoiceSession.replyFinished()
                 throw e
             } catch (e: Exception) {
                 // Never show raw errors; log them whole.
@@ -268,7 +307,7 @@ object ChatSession {
                 VoiceSession.replyFailed(ClaudeChat.LOST_TRAIN_OF_THOUGHT)
                 _ui.update { it.copy(error = ClaudeChat.LOST_TRAIN_OF_THOUGHT) }
             } finally {
-                _ui.update { it.copy(sending = false, replying = null) }
+                _ui.update { it.copy(sending = false, replying = null, waiting = null) }
             }
         }
         return true
@@ -303,20 +342,61 @@ object ChatSession {
      * model can call them) reminder tools; the phone enforces the safety rules ([ModelSafety]).
      * Never handed to Claude automatically.
      */
-    private suspend fun replyWithModel(appContext: Context, memory: MemoryStore, engine: AiEngine) {
+    private suspend fun replyWithModel(appContext: Context, memory: MemoryStore, engine: AiEngine, message: String) {
+        val onPhone = engine == AiEngine.LOCAL
+        if (onPhone) _ui.update { it.copy(waiting = Waiting(SystemClock.elapsedRealtime(), loading = ModelEngine.localName(appContext))) }
         val ready = ModelEngine.connect(appContext, engine)
-        val toolBox = if (ready.toolsOn) tools ?: ReminderTools(appContext).also { tools = it } else null
-        val history = _ui.value.turns.takeLast(MAX_TURNS_SENT).dropWhile { !it.fromUser }
-        val reply = ready.chat.reply(ModelEngine.system(ready.toolsOn), history, toolBox) { soFar ->
-            _ui.update { it.copy(replying = soFar) }
-            VoiceSession.replyProgress(soFar)
+        // The lite prompt carries the reminder tools only when the message is about reminders.
+        val offerTools = ready.toolsOn && (!ready.lite || ModelEngine.aboutReminders(message))
+        val toolBox = if (offerTools) tools ?: ReminderTools(appContext).also { tools = it } else null
+        val history = if (ready.lite) ModelEngine.liteHistory(_ui.value.turns) else _ui.value.turns.takeLast(MAX_TURNS_SENT).dropWhile { !it.fromUser }
+        val system = if (ready.lite) ModelEngine.liteSystem(ready.toolsOn, offerTools) else ModelEngine.system(ready.toolsOn)
+        if (onPhone) _ui.update { it.copy(waiting = Waiting(SystemClock.elapsedRealtime())) }
+        val ask: suspend (() -> Unit) -> com.martin.ruby.ai.models.OpenAiChat.Reply = { onFirst ->
+            ready.chat.reply(system, history, toolBox, onFirstToken = {
+                onFirst()
+                _ui.update { it.copy(waiting = null) }
+            }) { soFar ->
+                _ui.update { it.copy(replying = soFar, waiting = null) }
+                VoiceSession.replyProgress(soFar)
+            }
         }
-        if (engine == AiEngine.LOCAL) com.martin.ruby.ai.models.LocalServer.touch()
+        val reply = if (onPhone) withFirstTokenLimit(ready.label, ask) else ask {}
+        if (onPhone) com.martin.ruby.ai.models.LocalServer.touch().also { com.martin.ruby.ai.models.LiteRtRunner.touch() }
         VoiceSession.replyFinished()
         val notes = listOf("Answered by ${ready.label}") +
             (if (ready.toolsOn) emptyList() else listOf(ModelEngine.actionsOffNote(ready.label))) + reply.actions
         _ui.update { it.copy(turns = it.turns + ChatTurn(fromUser = false, text = reply.text, actions = notes)) }
         saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply.text)
+    }
+
+    /**
+     * Runs [ask], stopping it if the model hasn't started answering within
+     * [ModelEngine.FIRST_TOKEN_LIMIT_MS]: then it's too slow on this phone, and Ruby says so.
+     */
+    private suspend fun <T> withFirstTokenLimit(label: String, ask: suspend (onFirst: () -> Unit) -> T): T = coroutineScope {
+        val first = CompletableDeferred<Unit>()
+        var timedOut = false
+        val work = async { ask { first.complete(Unit) } }
+        val timer = launch {
+            delay(ModelEngine.FIRST_TOKEN_LIMIT_MS)
+            if (!first.isCompleted) {
+                timedOut = true
+                work.cancel()
+            }
+        }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            if (timedOut) {
+                ensureActive()
+                SensingLog.add("Chat: $label gave no first token within ${ModelEngine.FIRST_TOKEN_LIMIT_MS / 1000} s; stopped.")
+                throw ClaudeChat.ChatError(ModelEngine.tooSlow(label))
+            }
+            throw e
+        } finally {
+            timer.cancel()
+        }
     }
 
     /** Free mode: Gemini Nano answers, the phone does reminders, Claude only as the rules allow. */

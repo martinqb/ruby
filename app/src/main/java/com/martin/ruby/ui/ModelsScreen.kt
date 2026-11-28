@@ -150,6 +150,7 @@ fun ModelsScreen(ui: ModelsUi, actions: ModelsActions, modifier: Modifier = Modi
         for (endpoint in ui.choices.remote) {
             RemoteCard(endpoint, ui, actions)
         }
+        PcSuggestions(ui, actions)
         var adding by rememberSaveable { mutableStateOf(false) }
         if (adding) {
             RemoteEditor(
@@ -182,7 +183,7 @@ private fun LocalModelCard(model: LocalModel, ui: ModelsUi, actions: ModelsActio
                 Spacer(Modifier.width(8.dp))
                 Column {
                     Text(model.name, style = MaterialTheme.typography.bodyLarge)
-                    Text((model.bytes?.let { RamCheck.gb(it) } ?: "Size unknown until downloaded") + " · " + model.fileName, style = small)
+                    Text((model.bytes?.let { RamCheck.gb(it) } ?: "Size unknown until downloaded") + " · " + model.runtime.label, style = small)
                 }
             }
             model.note?.let { Text(it, style = small, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -229,10 +230,14 @@ private fun AddLink(actions: ModelsActions) {
     var name by rememberSaveable { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     Column(Modifier.padding(vertical = 8.dp)) {
-        Text("Add another GGUF model", style = MaterialTheme.typography.bodyLarge)
+        Text("Add another model", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "A .gguf file runs with llama.cpp on the processor; a .litertlm file runs with LiteRT-LM on the GPU.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         OutlinedTextField(
             value = link, onValueChange = { link = it; problem = null }, singleLine = true,
-            label = { Text("Link to a .gguf file (https://…)") },
+            label = { Text("Link to a .gguf or .litertlm file (https://…)") },
             modifier = Modifier.fillMaxWidth().testTag("gguf-link"),
         )
         OutlinedTextField(
@@ -247,6 +252,40 @@ private fun AddLink(actions: ModelsActions) {
                 name = ""
             }
         }, modifier = Modifier.testTag("add-link")) { Text("Add") }
+    }
+}
+
+/**
+ * The bigger models, too big for a phone, suggested for "My PC with Ollama": "Use" fills in its
+ * model name (pull it on the PC first with "ollama pull <model>").
+ */
+@Composable
+private fun PcSuggestions(ui: ModelsUi, actions: ModelsActions) {
+    val small = MaterialTheme.typography.bodySmall
+    val ollama = ui.choices.remote.firstOrNull { it.id == "pc-ollama" }
+    Column(Modifier.padding(vertical = 8.dp).testTag("pc-suggestions")) {
+        Text("PC suggestions (Ollama)", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "Too big for a phone, fine on a PC. On the PC, run \"ollama pull\" with the model name, then use it with " +
+                "My PC with Ollama.",
+            style = small, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (suggestion in ModelCatalog.pcSuggestions(com.martin.ruby.BuildConfig.PERSONAL_BUILD)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(suggestion.about, style = MaterialTheme.typography.bodyMedium)
+                    Text(suggestion.model, style = small)
+                }
+                if (ollama != null) {
+                    val inUse = ollama.model == suggestion.model
+                    TextButton(
+                        enabled = !inUse,
+                        onClick = { actions.onSaveRemote(ollama.copy(model = suggestion.model), null) },
+                        modifier = Modifier.testTag("pc-use-${suggestion.model}"),
+                    ) { Text(if (inUse) "In use" else "Use") }
+                }
+            }
+        }
     }
 }
 

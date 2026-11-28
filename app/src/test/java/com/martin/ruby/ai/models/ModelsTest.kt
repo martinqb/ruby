@@ -25,19 +25,41 @@ class ModelsTest {
     // ---- Catalog
 
     @Test
-    fun thePresets_andTheUncensoredOneOnlyInMartinsBuild() {
+    fun thePresets_smallEnoughForAPhone_gemma4E2BFirst() {
         val mine = ModelCatalog.localPresets(personalBuild = true)
-        assertEquals(listOf("Gemma 4 E4B Uncensored Aggressive", "Qwen 3.5 9B"), mine.map { it.name })
-        val public = ModelCatalog.localPresets(personalBuild = false)
-        assertEquals(listOf("Qwen 3.5 9B"), public.map { it.name })
-        // The links and file names checked against Hugging Face (Nov 27, 2026).
-        val gemma = ModelCatalog.GEMMA_4_E4B_UNCENSORED
-        assertTrue(gemma.url.endsWith("/resolve/main/${gemma.fileName}"))
-        assertEquals(5_335_285_728, gemma.bytes)
-        val qwen = ModelCatalog.QWEN_3_5_9B
-        assertEquals("https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf", qwen.url)
-        assertEquals(5_680_522_464, qwen.bytes)
-        listOf(gemma, qwen).forEach { assertEquals(64, it.sha256!!.length) }
+        assertEquals(listOf("Gemma 4 E2B", "Qwen 3.5 4B", "Qwen 3.5 2B", "Hermes 3 Llama 3.2 3B"), mine.map { it.name })
+        assertEquals(mine, ModelCatalog.localPresets(personalBuild = false))
+        // The links, sizes and SHA-256 checked against Hugging Face (Nov 28, 2026).
+        val gemma = ModelCatalog.GEMMA_4_E2B
+        assertEquals(Runtime.LITERT_LM, gemma.runtime)
+        assertEquals("https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm", gemma.url)
+        assertEquals(2_588_147_712, gemma.bytes)
+        assertEquals("https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf", ModelCatalog.QWEN_3_5_4B.url)
+        assertEquals(2_740_937_888, ModelCatalog.QWEN_3_5_4B.bytes)
+        assertEquals("https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf", ModelCatalog.QWEN_3_5_2B.url)
+        assertEquals(1_280_835_840L, ModelCatalog.QWEN_3_5_2B.bytes)
+        val hermes = ModelCatalog.HERMES_3_LLAMA_3_2_3B
+        assertEquals(
+            "https://huggingface.co/NousResearch/Hermes-3-Llama-3.2-3B-GGUF/resolve/main/Hermes-3-Llama-3.2-3B.Q4_K_M.gguf", hermes.url,
+        )
+        assertEquals(2_019_373_888L, hermes.bytes)
+        mine.drop(1).forEach { assertEquals(Runtime.LLAMA_CPP, it.runtime) }
+        mine.forEach {
+            assertEquals(64, it.sha256!!.length)
+            assertTrue(it.url.endsWith("/resolve/main/${it.fileName}"))
+            assertFalse(it.retired)
+        }
+    }
+
+    @Test
+    fun theBigModels_areNowPcSuggestions() {
+        val retired = ModelCatalog.retiredPresets(personalBuild = true)
+        assertEquals(listOf("Gemma 4 E4B Uncensored Aggressive", "Qwen 3.5 9B"), retired.map { it.name })
+        assertTrue(retired.all { it.retired && it.note == ModelCatalog.RETIRED_NOTE })
+        assertEquals(listOf("Qwen 3.5 9B"), ModelCatalog.retiredPresets(personalBuild = false).map { it.name })
+        val mine = ModelCatalog.pcSuggestions(personalBuild = true).map { it.model }
+        assertEquals(listOf("qwen3.5:9b", "gemma4:e4b", "hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M"), mine)
+        assertEquals(listOf("qwen3.5:9b", "gemma4:e4b"), ModelCatalog.pcSuggestions(personalBuild = false).map { it.model })
     }
 
     @Test
@@ -48,7 +70,11 @@ class ModelsTest {
         assertTrue(ok.custom)
         assertEquals("My tiny one", ModelCatalog.fromLink("https://h.co/a/b.gguf", "My tiny one").getOrThrow().name)
         assertEquals("The link must start with https://.", ModelCatalog.fromLink("http://h.co/a.gguf").exceptionOrNull()?.message)
-        assertEquals("The link must point to a .gguf file.", ModelCatalog.fromLink("https://h.co/a.bin").exceptionOrNull()?.message)
+        assertEquals("The link must point to a .gguf or .litertlm file.", ModelCatalog.fromLink("https://h.co/a.bin").exceptionOrNull()?.message)
+        assertEquals(Runtime.LLAMA_CPP, ok.runtime)
+        val lite = ModelCatalog.fromLink("https://h.co/a/My-Model.litertlm").getOrThrow()
+        assertEquals(Runtime.LITERT_LM, lite.runtime)
+        assertEquals("My-Model", lite.name)
         assertTrue(ModelCatalog.fromLink("not a link at all").isFailure)
     }
 
@@ -115,6 +141,61 @@ class ModelsTest {
     }
 
     @Test
+    fun everyModel_isToldTheDateAndTime() {
+        val now = java.time.ZonedDateTime.of(2026, 11, 28, 17, 20, 0, 0, java.time.ZoneId.of("America/New_York"))
+        val stamp = ModelEngine.dateTime(now)
+        assertEquals("Saturday, November 28, 2026, 5:20 PM (America/New_York)", stamp)
+        assertTrue(ModelEngine.system(toolsOn = true, now = stamp).contains("The current date and time is $stamp."))
+        for (on in listOf(true, false)) for (offered in listOf(true, false)) {
+            assertTrue(ModelEngine.liteSystem(on, offered && on, now = stamp).contains("The current date and time is $stamp."))
+        }
+    }
+
+    @Test
+    fun theLitePrompt_isShort_withToolsOnlyWhenNeeded() {
+        val full = ModelEngine.system(toolsOn = true)
+        val lite = ModelEngine.liteSystem(toolsOn = true, toolsOffered = false)
+        assertTrue("lite prompt is ${lite.length} chars", lite.length < 1_200)
+        assertTrue(lite.length * 3 < full.length)
+        assertTrue(lite.startsWith("You are Ruby"))
+        assertTrue(ModelEngine.liteSystem(toolsOn = true, toolsOffered = true).contains("Only say a reminder is set after the tool says so."))
+        assertTrue(ModelEngine.liteSystem(toolsOn = false, toolsOffered = false).contains("Never say a reminder is set."))
+        // The reminder tools go only with messages about reminders.
+        assertTrue(ModelEngine.aboutReminders("Remind me to call Mom at 5"))
+        assertTrue(ModelEngine.aboutReminders("What reminders do I have?"))
+        assertFalse(ModelEngine.aboutReminders("What time is it?"))
+        assertEquals(2, ModelEngine.LITE_NOTES)
+    }
+
+    @Test
+    fun theLiteHistory_isTheLastFewTurns_withOnlyTheNewestNotes() {
+        val turns = (1..5).flatMap { i ->
+            listOf(ChatTurn(fromUser = true, text = "q$i", sent = "[notes]\n\nq$i"), ChatTurn(fromUser = false, text = "a$i"))
+        } + ChatTurn(fromUser = true, text = "q6", sent = "[notes]\n\nq6")
+        val lite = ModelEngine.liteHistory(turns)
+        assertEquals(listOf("q4", "a4", "q5", "a5", "q6"), lite.map { it.text })
+        assertEquals(listOf(null, null, "[notes]\n\nq6"), lite.filter { it.fromUser }.map { it.sent })
+    }
+
+    @Test
+    fun theLog_saysThePromptSize_andTheFirstToken() {
+        assertEquals(
+            "Models: Gemma 4 E2B on the phone: prompt 412 tokens, first token after 1.8 s, 4.2 s in all.",
+            ModelStats.line("Gemma 4 E2B on the phone", 412, 400, null, 1_800, 4_200, finished = true),
+        )
+        assertEquals(
+            "Models: Qwen 3.5 4B on the phone: prompt about 300 tokens (estimated), 350 tokens in all, first token never, 60.0 s in all (stopped).",
+            ModelStats.line("Qwen 3.5 4B on the phone", null, 300, 350, null, 60_000, finished = false),
+        )
+        // llama.cpp's "timings", and OpenAI-style "usage".
+        assertEquals(412, OpenAiChat.usageOf(JSONObject("""{"timings":{"prompt_n":400,"cache_n":12}}"""))?.promptTokens)
+        assertEquals(99, OpenAiChat.usageOf(JSONObject("""{"usage":{"prompt_tokens":99}}"""))?.promptTokens)
+        assertNull(OpenAiChat.usageOf(JSONObject("{}")))
+        assertEquals(true, OpenAiChat.request("m", JSONArray(), emptyList(), stream = true, noThinking = true)
+            .getJSONObject("stream_options").getBoolean("include_usage"))
+    }
+
+    @Test
     fun theActiveEngine_isShownWithItsModel() {
         val qwen = ModelCatalog.QWEN_3_5_9B
         val choices = ModelChoices(local = listOf(qwen), chosenLocal = qwen.id)
@@ -129,7 +210,8 @@ class ModelsTest {
     @Test
     fun savedEntries_roundTrip() {
         val custom = ModelCatalog.fromLink("https://h.co/a/Tiny.gguf").getOrThrow().copy(bytes = 123)
-        assertEquals(listOf(custom), ModelStore.decodeLocal(ModelStore.encodeLocal(listOf(custom))))
+        val lite = ModelCatalog.fromLink("https://h.co/a/Tiny.litertlm").getOrThrow()
+        assertEquals(listOf(custom, lite), ModelStore.decodeLocal(ModelStore.encodeLocal(listOf(custom, lite))))
         val remote = listOf(RemoteEndpoint("x", "Mine", "http://10.0.0.2:1234/v1", "llama", needsKey = false))
         assertEquals(remote, ModelStore.decodeRemote(ModelStore.encodeRemote(remote)))
         assertEquals(ModelCatalog.REMOTE_PRESETS, ModelStore.decodeRemote("not json"))

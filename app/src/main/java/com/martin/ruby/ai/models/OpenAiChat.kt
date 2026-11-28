@@ -6,7 +6,12 @@ import com.martin.ruby.chat.ToolBox
 import com.martin.ruby.log.SensingLog
 import com.martin.ruby.reminders.ReminderTools
 import com.martin.ruby.reminders.ToolSpec
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,7 +36,7 @@ class OpenAiChat(
     /** The on-phone server: turn the model's own thinking off (thinking is Claude-only, and slow on a phone). */
     private val local: Boolean = false,
     private val readTimeoutMs: Int = if (local) 600_000 else 180_000,
-) {
+) : ModelChat {
 
     data class Reply(val text: String, val actions: List<String>)
 
@@ -40,9 +45,27 @@ class OpenAiChat(
      * and returns the reply. With [toolBox], the model may call the tools [ModelSafety] allows;
      * the phone runs them and sends the results back, a few rounds at most. Throws [ClaudeChat.ChatError].
      */
-    suspend fun reply(system: String, history: List<ChatTurn>, toolBox: ToolBox?, onText: (String) -> Unit): Reply =
+    override suspend fun reply(
+        system: String,
+        history: List<ChatTurn>,
+        toolBox: ToolBox?,
+        onFirstToken: () -> Unit,
+        onText: (String) -> Unit,
+    ): Reply =
         withContext(Dispatchers.IO) {
             val messages = messagesFor(system, history)
+            val started = (System.nanoTime() / 1_000_000)
+            var firstAt = 0L
+            val first = {
+                if (firstAt == 0L) {
+                    firstAt = (System.nanoTime() / 1_000_000)
+                    onFirstToken()
+                }
+            }
+            var finished = false
+            var usage: Usage? = null
+            val promptChars = messages.toString().length
+            try {
             val specs = toolBox?.let { ModelSafety.offered(ReminderTools.SPECS.map { s -> s.name }) }
                 ?.let { allowed -> ReminderTools.SPECS.filter { it.name in allowed } }.orEmpty()
             val actions = mutableListOf<String>()
@@ -51,7 +74,8 @@ class OpenAiChat(
             while (true) {
                 val lastRound = round >= MAX_TOOL_ROUNDS
                 val body = request(model, messages, if (lastRound) emptyList() else specs, stream = true, noThinking = local)
-                val parsed = post(body) { soFar -> onText(join(shown + soFar)) }
+                val parsed = post(body, first) { soFar -> onText(join(shown + soFar)) }
+                if (usage == null) usage = parsed.usage
                 if (parsed.toolCalls.isNotEmpty() && toolBox != null && !lastRound) {
                     if (parsed.text.isNotBlank()) shown += parsed.text.trim()
                     messages.put(assistantWithTools(parsed))
@@ -63,6 +87,7 @@ class OpenAiChat(
                     continue
                 }
                 val all = join(shown + parsed.text.trim())
+                finished = true
                 if (all.isEmpty()) {
                     if (actions.isNotEmpty()) return@withContext Reply(actions.joinToString("\n"), actions)
                     throw ClaudeChat.ChatError("$label sent back an empty reply. Try again.")
@@ -72,6 +97,14 @@ class OpenAiChat(
             }
             @Suppress("UNREACHABLE_CODE")
             throw IllegalStateException()
+            } finally {
+                // Prompt size and time to the first token, for every request (the first round's prompt).
+                ModelStats.log(
+                    label, promptTokens = usage?.promptTokens, estimatedPromptTokens = ModelStats.estimate(promptChars),
+                    conversationTokens = null, firstTokenMs = if (firstAt > 0) firstAt - started else null,
+                    totalMs = (System.nanoTime() / 1_000_000) - started, finished = finished,
+                )
+            }
         }
 
     /**
@@ -84,7 +117,7 @@ class OpenAiChat(
             .put(JSONObject().put("role", "user").put("content", "What time is it? Use the get_current_time tool."))
         val clock = ToolSpec("get_current_time", "Gets the current time.", emptyMap(), emptyList())
         try {
-            val parsed = post(request(model, messages, listOf(clock), stream = false, noThinking = local, maxTokens = 256)) {}
+            val parsed = post(request(model, messages, listOf(clock), stream = false, noThinking = local, maxTokens = 256), {}) {}
             parsed.toolCalls.any { it.name == "get_current_time" }
         } catch (e: ClaudeChat.ChatError) {
             SensingLog.add("Models: tool check for $label failed: ${e.message}")
@@ -121,8 +154,30 @@ class OpenAiChat(
             setRequestProperty("X-Title", "Ruby")
         }
 
-    private fun post(body: JSONObject, onText: (String) -> Unit): Parsed {
+    /**
+     * Sends one request. If the coroutine is cancelled (the user's Cancel, or no first token in
+     * time), the connection is closed at once, which also tells the server to stop.
+     */
+    private suspend fun post(body: JSONObject, onFirst: () -> Unit, onText: (String) -> Unit): Parsed = coroutineScope {
         val connection = open(ModelCatalog.chatUrl(baseUrl), "POST")
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                connection.disconnect()
+            }
+        }
+        try {
+            send(connection, body, onFirst, onText)
+        } catch (e: Throwable) {
+            ensureActive() // cancelled: say so, not "lost the connection"
+            throw e
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private fun send(connection: HttpURLConnection, body: JSONObject, onFirst: () -> Unit, onText: (String) -> Unit): Parsed {
         connection.doOutput = true
         connection.setRequestProperty("Content-Type", "application/json")
         try {
@@ -135,11 +190,16 @@ class OpenAiChat(
                 if (stream && type.contains("event-stream")) {
                     val acc = StreamAccumulator()
                     reader.lineSequence().forEach { line ->
-                        if (acc.feed(line)) onText(acc.text.trim())
+                        val grew = acc.feed(line)
+                        if (acc.sawOutput) onFirst()
+                        if (grew) onText(acc.text.trim())
                     }
                     acc.result()
                 } else {
-                    parseResponse(JSONObject(reader.readText())).also { onText(it.text.trim()) }
+                    parseResponse(JSONObject(reader.readText())).also {
+                        onFirst()
+                        onText(it.text.trim())
+                    }
                 }
             }
         } catch (e: ClaudeChat.ChatError) {
@@ -191,14 +251,22 @@ class OpenAiChat(
     }
 
     data class ToolCall(val id: String, val name: String, val arguments: String)
-    data class Parsed(val text: String, val toolCalls: List<ToolCall>, val finish: String?)
+    data class Parsed(val text: String, val toolCalls: List<ToolCall>, val finish: String?, val usage: Usage? = null)
+
+    /** How many tokens the prompt was, as the service reports it (llama.cpp's "timings", or "usage"). */
+    data class Usage(val promptTokens: Int)
 
     /** Builds a reply from streamed "data: {...}" lines, text and tool-call pieces alike. */
     class StreamAccumulator {
         private val sb = StringBuilder()
         private val calls = sortedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>() // id, name, args
         private var finish: String? = null
+        private var usage: Usage? = null
         val text: String get() = sb.toString()
+
+        /** Whether the model has started answering (text or a tool call): its first token. */
+        var sawOutput = false
+            private set
 
         /** Takes one line of the stream; true if the visible text grew. */
         fun feed(line: String): Boolean {
@@ -211,6 +279,7 @@ class OpenAiChat(
                 return false
             }
             json.optJSONObject("error")?.let { throw ClaudeChat.ChatError("The model reported an error: ${it.optString("message").take(200)}") }
+            usageOf(json)?.let { usage = it }
             val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return false
             choice.optString("finish_reason").takeIf { it.isNotEmpty() && it != "null" }?.let { finish = it }
             val delta = choice.optJSONObject("delta") ?: return false
@@ -220,9 +289,11 @@ class OpenAiChat(
                 if (piece.isNotEmpty()) {
                     sb.append(piece)
                     grew = true
+                    sawOutput = true
                 }
             }
             delta.optJSONArray("tool_calls")?.let { arr ->
+                sawOutput = true
                 for (i in 0 until arr.length()) {
                     val c = arr.getJSONObject(i)
                     val slot = calls.getOrPut(c.optInt("index", i)) { Triple(StringBuilder(), StringBuilder(), StringBuilder()) }
@@ -242,6 +313,7 @@ class OpenAiChat(
                 ToolCall(id.toString().ifEmpty { "call_$i" }, name.toString(), args.toString())
             }.filter { it.name.isNotEmpty() },
             finish = finish,
+            usage = usage,
         )
     }
 
@@ -272,6 +344,8 @@ class OpenAiChat(
             put("messages", messages)
             put("stream", stream)
             put("max_tokens", maxTokens)
+            // The prompt's size comes back at the end of the stream (logged for each request).
+            if (stream) put("stream_options", JSONObject().put("include_usage", true))
             if (tools.isNotEmpty()) put("tools", JSONArray().apply { tools.forEach { put(toolJson(it)) } })
             // llama.cpp: no thinking (Qwen 3.5 and Gemma 4 think by default, which is slow on a phone).
             if (noThinking) put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
@@ -311,7 +385,7 @@ class OpenAiChat(
                     ToolCall(c.optString("id").ifEmpty { "call_$i" }, f.optString("name"), f.optString("arguments"))
                 }
             }.orEmpty().filter { it.name.isNotEmpty() }
-            return Parsed(text, calls, choice.optString("finish_reason").takeIf { it.isNotEmpty() && it != "null" })
+            return Parsed(text, calls, choice.optString("finish_reason").takeIf { it.isNotEmpty() && it != "null" }, usageOf(json))
         }
 
         fun assistantWithTools(parsed: Parsed): JSONObject = JSONObject()
@@ -328,6 +402,14 @@ class OpenAiChat(
                     }
                 },
             )
+
+        /** OpenAI-style services say "usage": {"prompt_tokens": n}; llama.cpp also says "timings": {"prompt_n": n, "cache_n": m}. */
+        fun usageOf(json: JSONObject): Usage? {
+            json.optJSONObject("usage")?.optInt("prompt_tokens", -1)?.takeIf { it >= 0 }?.let { return Usage(it) }
+            val t = json.optJSONObject("timings") ?: return null
+            val n = t.optInt("prompt_n", -1).takeIf { it >= 0 } ?: return null
+            return Usage(n + t.optInt("cache_n", 0).coerceAtLeast(0))
+        }
 
         fun parseModelIds(body: String): List<String> = try {
             val data = JSONObject(body).optJSONArray("data") ?: JSONArray()

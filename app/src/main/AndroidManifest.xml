@@ -77,6 +77,9 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Ruby">
+        <!-- LiteRT-LM runs on-phone models on the GPU through the phone's OpenCL library. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <!-- Ruby's small view over the lock screen after the wake word (it never unlocks the phone). -->
         <activity
             android:name=".ui.WakeActivity"

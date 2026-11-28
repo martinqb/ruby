@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,6 +80,8 @@ data class ChatActions(
     val onCancelTalking: () -> Unit = {},
     val onDismissNote: () -> Unit = {},
     val onPlay: (String) -> Unit = {},
+    /** Stops an on-phone model that's loading or thinking. */
+    val onCancelReply: () -> Unit = {},
     val onStopSpeaking: () -> Unit = {},
     val onSaveVoice: (VoicePrefs) -> Unit = {},
     val onTestVoice: () -> Unit = {},
@@ -247,6 +250,32 @@ private fun Conversation(
 }
 
 /**
+ * While an on-phone model loads or thinks: "Thinking… 12 s" (or "Loading Gemma 4 E2B… 5 s"),
+ * counting up each second, with Cancel. Ruby stops it herself after a minute without an answer.
+ */
+@Composable
+private fun Waiting(waiting: com.martin.ruby.chat.Waiting, onCancel: () -> Unit) {
+    var now by remember(waiting) { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(waiting) {
+        while (true) {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    val seconds = ((now - waiting.since) / 1000).coerceAtLeast(0)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("waiting")) {
+        Text(
+            (waiting.loading?.let { "Loading $it…" } ?: "Thinking…") + " $seconds s",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onCancel, modifier = Modifier.testTag("cancel-reply")) { Text("Cancel") }
+    }
+    Spacer(Modifier.height(4.dp))
+}
+
+/**
  * The chat box: type and Send, or tap Talk and speak; while listening, what's heard so far
  * with Done and Cancel. Used on the chat screen and under Ruby's orb on the main screen.
  */
@@ -266,6 +295,7 @@ internal fun ChatInput(ui: ChatUi, voice: VoiceUi, hasMicPermission: Boolean, ac
         }
         Spacer(Modifier.height(4.dp))
     }
+    ui.waiting?.let { waiting -> Waiting(waiting, actions.onCancelReply) }
     voice.note?.let { note ->
         Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(4.dp))

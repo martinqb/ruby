@@ -144,6 +144,8 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     // Gemini Nano: the AI engine's Free mode, on the phone.
     implementation(libs.genai.prompt)
+    // On-phone models in .litertlm format (Gemma 4 E2B): Google's LiteRT-LM, on the phone's GPU.
+    implementation(libs.litertlm.android)
     // The radio: Android's media player, with a media session for the car's buttons.
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)

@@ -253,6 +253,7 @@ class MainActivity : ComponentActivity() {
                         onDismissNote = VoiceSession::dismissNote,
                         onPlay = VoiceSession::play,
                         onStopSpeaking = VoiceSession::stopSpeaking,
+                        onCancelReply = ChatSession::cancelReply,
                         onSaveVoice = { prefs -> VoiceSession.save(applicationContext, prefs) },
                         onTestVoice = {
                             VoiceSession.play("Hello. I'm Ruby. This is how I sound right now.")
