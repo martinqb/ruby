@@ -22,16 +22,24 @@ object ReminderNotifier {
 
     const val SNOOZE_MINUTES = 10
 
-    fun show(context: Context, reminder: Reminder, late: Boolean) {
+    /**
+     * Shows [reminder]'s notification. Returns null if it went up, or why it couldn't (the
+     * Reminders screen still lists it), for the log.
+     */
+    fun show(context: Context, reminder: Reminder, late: Boolean): String? {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
-        ) return // the Reminders screen still shows it
+        ) return "notifications aren't allowed for Ruby."
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Reminders", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Reminders you asked Ruby for."
             }
         )
+        if (!manager.areNotificationsEnabled()) return "notifications are turned off for Ruby."
+        if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return "the Reminders notification category is turned off in Ruby's notification settings."
+        }
         val title = when {
             reminder.place != null -> "Reminder: you're at ${reminder.place}"
             late -> "Reminder (missed while the phone was off)"
@@ -57,11 +65,22 @@ object ReminderNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(open)
             .setAutoCancel(true)
+            // Swiped away: noted, so "recent reminders" can say it was dismissed.
+            .setDeleteIntent(action(context, reminder.id, ReminderReceiver.ACTION_DISMISSED))
             .addAction(0, "Done", action(context, reminder.id, ReminderReceiver.ACTION_DONE))
         if (reminder.dueMillis != null) {
             builder.addAction(0, "Snooze $SNOOZE_MINUTES min", action(context, reminder.id, ReminderReceiver.ACTION_SNOOZE))
         }
         manager.notify(notificationId(reminder.id), builder.build())
+        return null
+    }
+
+    /** Whether notifications can show at all, for the Reminders screen's health line. */
+    fun canShow(context: Context): Boolean {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun dismiss(context: Context, id: Long) {
@@ -71,7 +90,11 @@ object ReminderNotifier {
     private fun action(context: Context, id: Long, action: String): PendingIntent = PendingIntent.getBroadcast(
         context,
         // Different request codes per action, or Android would reuse one PendingIntent for both.
-        notificationId(id) * 4 + if (action == ReminderReceiver.ACTION_DONE) 1 else 2,
+        notificationId(id) * 4 + when (action) {
+            ReminderReceiver.ACTION_DONE -> 1
+            ReminderReceiver.ACTION_SNOOZE -> 2
+            else -> 3
+        },
         Intent(context, ReminderReceiver::class.java).setAction(action).putExtra(ReminderReceiver.EXTRA_ID, id),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )

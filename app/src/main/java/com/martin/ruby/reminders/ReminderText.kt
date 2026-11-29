@@ -25,8 +25,10 @@ object ReminderText {
      * arriving at Store)". Read fresh for every message, so it's never out of date the way
      * earlier tool results in the conversation can be.
      */
-    fun snapshot(pending: List<Reminder>, zone: ZoneId = ZoneId.systemDefault()): String {
-        val waiting = pending.filter { it.state == Reminder.STATE_PENDING }
+    fun snapshot(pending: List<Reminder>, zone: ZoneId = ZoneId.systemDefault(), nowMillis: Long = System.currentTimeMillis()): String {
+        // A time reminder whose time has passed is never "waiting", even if its alarm hasn't gone
+        // off yet (ReminderStore.catchUp fires it); it shows under recent reminders once it has.
+        val waiting = pending.filter { it.state == Reminder.STATE_PENDING && (it.dueMillis == null || it.dueMillis > nowMillis) }
         if (waiting.isEmpty()) return "Waiting reminders: none."
         val shown = waiting.take(SNAPSHOT_MAX).joinToString("; ") { r ->
             val whenText = r.place?.let { "on arriving at $it" } ?: time(r.dueMillis!!, zone)
@@ -34,6 +36,62 @@ object ReminderText {
         }
         val more = waiting.size - SNAPSHOT_MAX
         return "Waiting reminders: $shown" + if (more > 0) "; and $more more (use list_reminders)." else "."
+    }
+
+    private val CLOCK = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val DAY_CLOCK = DateTimeFormatter.ofPattern("EEE h:mm a", Locale.US)
+
+    /** "8:49 PM" today, "Fri 8:49 PM" on another day. */
+    fun shortTime(millis: Long, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        val t = Instant.ofEpochMilli(millis).atZone(zone)
+        val sameDay = t.toLocalDate() == Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        return (if (sameDay) CLOCK else DAY_CLOCK).format(t)
+    }
+
+    /** How late a reminder went off, for the log: "on time", "12 s late", "8 min late". */
+    fun lateness(lateMillis: Long): String = when {
+        lateMillis < 5_000 -> "on time"
+        lateMillis < 90_000 -> "${lateMillis / 1_000} s late"
+        lateMillis < 2 * 3_600_000 -> "${lateMillis / 60_000} min late"
+        else -> "${lateMillis / 3_600_000} h late"
+    }
+
+    /**
+     * What became of a reminder that went off or ended, e.g. "went off 8:49 PM, dismissed
+     * 8:52 PM", "went off 8:49 PM, snoozed until 8:59 PM", "cancelled 8:40 PM before it went off".
+     */
+    fun status(r: Reminder, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        fun t(m: Long) = shortTime(m, nowMillis, zone)
+        val fired = r.firedMillis
+        val wentOff = fired?.let { f ->
+            val late = r.dueMillis != null && r.state != Reminder.STATE_PENDING && f - r.dueMillis > 5 * 60_000
+            if (late) "went off late at ${t(f)}" else "went off ${t(f)}"
+        }
+        val ended = r.endedMillis?.let { " ${t(it)}" } ?: ""
+        return when (r.state) {
+            Reminder.STATE_FIRED -> "$wentOff, not marked done yet"
+            Reminder.STATE_DONE -> if (wentOff != null) "$wentOff, marked done$ended" else "marked done$ended"
+            Reminder.STATE_DISMISSED -> "$wentOff, dismissed$ended"
+            Reminder.STATE_CANCELLED -> if (wentOff != null) "$wentOff, cancelled$ended" else "cancelled$ended before it went off"
+            else -> if (fired != null && r.dueMillis != null) "${wentOff ?: "went off"}, snoozed until ${t(r.dueMillis)}" else "waiting"
+        }
+    }
+
+    /**
+     * The reminders that went off or ended lately, for the note on each chat message, so a model
+     * (whichever engine) can tell a reminder that already went off from one never set, e.g.
+     * "Recent reminders (last 6 hours; not waiting any more unless snoozed): 7: call Tom (due 8:49 PM),
+     * went off 8:49 PM, dismissed 8:52 PM." Null when there are none.
+     */
+    fun recentNote(recent: List<Reminder>, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String? {
+        if (recent.isEmpty()) return null
+        val items = recent.joinToString("; ") { r ->
+            val due = r.place?.let { "on arriving at $it" } ?: "due ${shortTime(r.dueMillis!!, nowMillis, zone)}"
+            // A snoozed one's due time is its new time; say what it was for by its status instead.
+            val what = if (r.state == Reminder.STATE_PENDING) "" else " ($due)"
+            "${r.id}: ${r.text.replace(Regex("\\s+"), " ").trim()}$what, ${status(r, nowMillis, zone)}"
+        }
+        return "Recent reminders (last 6 hours; already went off or ended, so not waiting unless snoozed): $items."
     }
 
     /** Two time reminders this close together count as the same time. */

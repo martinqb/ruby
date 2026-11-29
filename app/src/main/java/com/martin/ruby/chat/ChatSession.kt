@@ -273,6 +273,9 @@ object ChatSession {
             val pick = if (lite) NotePicking.lite(memories, message, ModelEngine.LITE_NOTES) else NotePicking.all(memories)
             val sentMemories = pick.sent
             logNotes(_ui.value.modelLabel ?: engine.label, lite, message, pick, engine)
+            // A reminder whose time came while its alarm was late goes off now, so it's never
+            // listed as waiting after its time.
+            runCatching { ReminderStore(appContext).catchUp("a chat message was sent") }
             // The date and time go with every message, for every engine.
             val now = "${ReminderText.time(System.currentTimeMillis())} (${ZoneId.systemDefault().id})"
             val turn = ChatTurn(
@@ -285,6 +288,9 @@ object ChatSession {
                     if (reminderTalk) currentPlaces(appContext) else null,
                     MemoryRecall.formatRecalled(sentMemories),
                     radio = Radio.note(),
+                    // Every engine, every message: what became of reminders lately, so one that went
+                    // off doesn't look like one never set (even after switching engines).
+                    recentReminders = recentReminders(appContext),
                 ),
                 memoriesUsed = sentMemories.size,
             )
@@ -336,7 +342,11 @@ object ChatSession {
                 state.turns
             }
             val actions = listOfNotNull(note) + reply.actions
-            state.copy(turns = earlier + ChatTurn(fromUser = false, text = reply.text, actions = actions, transcript = reply.transcript))
+            state.copy(
+                turns = earlier + ChatTurn(
+                    fromUser = false, text = reply.text, actions = actions, transcript = reply.transcript, toolActions = reply.actions,
+                )
+            )
         }
         saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply.text)
     }
@@ -374,7 +384,7 @@ object ChatSession {
         val notes = listOf("Answered by ${ready.label}") +
             (if (ready.toolsOn) emptyList() else listOf(ModelEngine.actionsOffNote(ready.label))) + reply.actions +
             (if (madeUp) listOf(ModelEngine.noReminderSetNote(ready.label)) else emptyList())
-        _ui.update { it.copy(turns = it.turns + ChatTurn(fromUser = false, text = reply.text, actions = notes)) }
+        _ui.update { it.copy(turns = it.turns + ChatTurn(fromUser = false, text = reply.text, actions = notes, toolActions = reply.actions)) }
         saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply.text)
     }
 
@@ -426,7 +436,9 @@ object ChatSession {
             say(text)
             _ui.update {
                 it.copy(
-                    turns = it.turns + ChatTurn(fromUser = false, text = text, actions = listOfNotNull(outcome.action)),
+                    turns = it.turns + ChatTurn(
+                        fromUser = false, text = text, actions = listOfNotNull(outcome.action), toolActions = listOfNotNull(outcome.action),
+                    ),
                     claudeOffer = if (outcome.couldNot != null && hasKey) message else null,
                 )
             }
@@ -434,7 +446,7 @@ object ChatSession {
             return
         }
 
-        val earlier = _ui.value.turns.dropLast(1).takeLast(MAX_TURNS_SENT).map { it.fromUser to it.text }
+        val earlier = _ui.value.turns.dropLast(1).takeLast(MAX_TURNS_SENT).map { it.fromUser to it.historyText }
         val prompt = FreeChatText.prompt(earlier, turn.sent ?: message)
         val text = try {
             FreeMode.write(FreeChatText.SYSTEM_PROMPT, prompt, maxTokens = 1_000) { soFar ->
@@ -506,6 +518,13 @@ object ChatSession {
         ReminderText.snapshot(ReminderStore(context).pending())
     } catch (e: Exception) {
         SensingLog.add("Couldn't read reminders for the chat: ${e.message}")
+        null
+    }
+
+    /** What became of reminders in the last few hours, or null if none (or memory can't be opened). */
+    private suspend fun recentReminders(context: Context): String? = try {
+        ReminderText.recentNote(ReminderStore(context).recent(), System.currentTimeMillis())
+    } catch (e: Exception) {
         null
     }
 

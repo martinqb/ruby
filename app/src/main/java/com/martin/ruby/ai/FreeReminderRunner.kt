@@ -31,10 +31,17 @@ class FreeReminderRunner(context: Context, private val write: suspend (system: S
         }
 
     private suspend fun list(): Outcome {
-        val waiting = store.pending().filter { it.state == Reminder.STATE_PENDING }
-        if (waiting.isEmpty()) return Outcome("You don't have any reminders waiting.")
+        store.catchUp("reminders were listed")
+        val now = System.currentTimeMillis()
+        val waiting = store.pending().filter { it.state == Reminder.STATE_PENDING && (it.dueMillis == null || it.dueMillis > now) }
+        val recent = store.recent()
+        val recentLines = recent.joinToString("\n") { r -> "• ${r.text}: ${ReminderText.status(r, now)}" }
+        val recentPart = if (recent.isEmpty()) "" else "\n\nLately:\n$recentLines"
+        if (waiting.isEmpty()) return Outcome("You don't have any reminders waiting.$recentPart")
         val lines = waiting.joinToString("\n") { r -> "• ${r.text}, " + (r.place?.let { "when you get to $it" } ?: ReminderText.time(r.dueMillis!!)) }
-        return Outcome(if (waiting.size == 1) "You have one reminder waiting:\n$lines" else "You have ${waiting.size} reminders waiting:\n$lines")
+        return Outcome(
+            (if (waiting.size == 1) "You have one reminder waiting:\n$lines" else "You have ${waiting.size} reminders waiting:\n$lines") + recentPart
+        )
     }
 
     private suspend fun set(message: String, nowMillis: Long): Outcome {

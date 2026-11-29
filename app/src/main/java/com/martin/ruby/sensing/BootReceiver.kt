@@ -28,6 +28,7 @@ class BootReceiver : BroadcastReceiver() {
                 val appContext = context.applicationContext
                 // Android forgets alarms on restart, so set reminders' alarms again.
                 runCatching { ReminderStore(appContext).rescheduleAll() }
+                    .onFailure { com.martin.ruby.log.SensingLog.add("Reminders: couldn't schedule them again after ${intent.action?.substringAfterLast('.')}: ${it.message}") }
                 if (CarSettings(appContext).backgroundSensing.first()) {
                     BackgroundSensing.start(appContext)
                 }

@@ -148,7 +148,7 @@ class LiteRtChat(private val engine: Engine, private val label: String) : ModelC
     ): OpenAiChat.Reply = withContext(Dispatchers.Default) {
         val turns = history.dropWhile { !it.fromUser }
         val last = turns.lastOrNull() ?: throw ClaudeChat.ChatError("Nothing to answer.")
-        val earlier = turns.dropLast(1).map { t -> if (t.fromUser) Message.user(t.text) else Message.model(t.text) }
+        val earlier = turns.dropLast(1).map { t -> if (t.fromUser) Message.user(t.text) else Message.model(t.historyText) }
         val actions = mutableListOf<String>()
         val ran = mutableListOf<String>()
         val tools = toolBox?.let { box ->

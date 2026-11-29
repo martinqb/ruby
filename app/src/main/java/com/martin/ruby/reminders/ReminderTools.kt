@@ -88,13 +88,16 @@ class ReminderTools(context: Context) : ToolBox {
         return ToolOutcome("Reminder ${existing.id} is already set $whenText: ${existing.text}. No duplicate was made.")
     }
 
+    /** The waiting reminders (with ids, to cancel), then what became of recent ones. */
     private suspend fun list(): ToolOutcome {
-        val pending = store.pending()
-        if (pending.isEmpty()) return ToolOutcome("No reminders are waiting.")
-        return ToolOutcome(pending.joinToString("\n") { r ->
+        store.catchUp("reminders were listed")
+        val now = System.currentTimeMillis()
+        val waiting = store.pending().filter { it.dueMillis == null || it.dueMillis > now }
+        val text = (if (waiting.isEmpty()) "No reminders are waiting." else "Waiting:\n" + waiting.joinToString("\n") { r ->
             val whenText = r.place?.let { "on arriving at $it" } ?: ReminderText.time(r.dueMillis!!)
             "${r.id}: ${r.text} ($whenText)"
-        })
+        }) + (ReminderText.recentNote(store.recent(), now)?.let { "\n$it" } ?: "\nNo reminders went off or ended in the last 6 hours.")
+        return ToolOutcome(text)
     }
 
     private suspend fun cancel(input: Map<*, *>): ToolOutcome {
@@ -145,7 +148,13 @@ class ReminderTools(context: Context) : ToolBox {
                 ),
                 required = listOf("text"),
             ),
-            ToolSpec(LIST, "List the reminders that haven't gone off yet, with their ids.", emptyMap(), required = emptyList()),
+            ToolSpec(
+                LIST,
+                "List the reminders waiting to go off, with their ids, and what became of the ones from the last " +
+                    "few hours (went off, snoozed, done, dismissed or cancelled, with times).",
+                emptyMap(),
+                required = emptyList(),
+            ),
             ToolSpec(
                 CANCEL,
                 "Cancel a reminder by id (from list_reminders), for example when the user no longer needs it.",

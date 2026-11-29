@@ -51,7 +51,18 @@ fun RemindersScreen(store: ReminderStore, onBack: () -> Unit, modifier: Modifier
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { store.catchUp("the Reminders screen was opened") } }
         Spacer(Modifier.height(12.dp))
+        // What decides whether reminders go off on time, so a problem is visible here.
+        val health = androidx.compose.runtime.remember { ReminderAlarms.health(context) }
+        Text(health.summary(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        health.problem()?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+        if (health.batteryOptimized) {
+            Text(
+                "Battery is optimized for Ruby, which can delay reminders. Set it to Unrestricted in Ruby's battery settings.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         if (ReminderAlarms.canBeExact(context)) {
             // Usually because Ruby may run in the background (Phase 2): Android lets apps it
             // doesn't battery-optimize set exact alarms without the separate permission.
@@ -116,6 +127,7 @@ private fun describe(r: Reminder): String {
         Reminder.STATE_FIRED -> " · went off"
         Reminder.STATE_DONE -> " · done"
         Reminder.STATE_CANCELLED -> " · cancelled"
+        Reminder.STATE_DISMISSED -> " · went off, dismissed"
         else -> ""
     }
     return whenText + state

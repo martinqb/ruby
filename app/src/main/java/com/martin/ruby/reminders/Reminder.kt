@@ -23,8 +23,10 @@ data class Reminder(
     val createdMillis: Long,
     /** [STATE_PENDING], [STATE_FIRED], [STATE_DONE] or [STATE_CANCELLED]. */
     val state: String = STATE_PENDING,
-    /** When the notification went up, once it has. */
+    /** When the notification went up, once it has (kept through a snooze). */
     val firedMillis: Long? = null,
+    /** When it was marked done, swiped away or cancelled (database version 5 and later). */
+    val endedMillis: Long? = null,
 ) {
     companion object {
         /** Waiting for its time or place. */
@@ -34,6 +36,9 @@ data class Reminder(
         const val STATE_FIRED = "fired"
         const val STATE_DONE = "done"
         const val STATE_CANCELLED = "cancelled"
+
+        /** The notification was swiped away without tapping Done. */
+        const val STATE_DISMISSED = "dismissed"
     }
 }
 
@@ -56,7 +61,7 @@ interface ReminderDao {
     @Query(
         """
         SELECT * FROM reminders WHERE state IN ('pending', 'fired')
-           OR (state IN ('done', 'cancelled') AND createdMillis > :since)
+           OR (state IN ('done', 'cancelled', 'dismissed') AND createdMillis > :since)
         ORDER BY CASE state WHEN 'fired' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
                  dueMillis IS NULL, dueMillis, id DESC
         """
@@ -68,4 +73,21 @@ interface ReminderDao {
 
     @Query("UPDATE reminders SET state = 'pending', dueMillis = :dueMillis WHERE id = :id")
     suspend fun reschedule(id: Long, dueMillis: Long)
+
+    /** Marks a reminder finished: done, dismissed or cancelled, at [endedMillis]. */
+    @Query("UPDATE reminders SET state = :state, endedMillis = :endedMillis WHERE id = :id")
+    suspend fun end(id: Long, state: String, endedMillis: Long)
+
+    /** Time reminders still waiting although their time has come (their alarm was late or lost). */
+    @Query("SELECT * FROM reminders WHERE state = 'pending' AND dueMillis IS NOT NULL AND dueMillis <= :now ORDER BY dueMillis")
+    suspend fun overdue(now: Long): List<Reminder>
+
+    /** Reminders that went off or ended after [since]: gone off, snoozed, done, dismissed or cancelled. Newest first. */
+    @Query(
+        """
+        SELECT * FROM reminders WHERE firedMillis > :since OR endedMillis > :since
+        ORDER BY MAX(COALESCE(firedMillis, 0), COALESCE(endedMillis, 0)) DESC LIMIT :limit
+        """
+    )
+    suspend fun recent(since: Long, limit: Int): List<Reminder>
 }

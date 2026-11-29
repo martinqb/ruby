@@ -130,11 +130,14 @@ interface MemoryDao {
  */
 @Database(
     entities = [MemoryMessage::class, MemoryArchive::class, Reminder::class, DaySummary::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
     // Version 2 added memory_archive. Room works out the change from the saved schemas.
-    // Version 3 added reminders. Version 4 added summaries.
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
+    // Version 3 added reminders. Version 4 added summaries. Version 5 added reminders' endedMillis.
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5),
+    ],
 )
 abstract class MemoryDatabase : RoomDatabase() {
 

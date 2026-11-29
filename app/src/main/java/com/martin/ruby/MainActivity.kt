@@ -176,6 +176,11 @@ class MainActivity : ComponentActivity() {
             }
             // The same for nightly summaries (on unless the user turned them off).
             Summaries.ensureScheduled(applicationContext)
+            // Reminders' safety net, and their alarms set again: an update, a restore or a reboot
+            // may have lost them (Android also forgets alarms on a force stop).
+            com.martin.ruby.reminders.ReminderCatchUp.ensureScheduled(applicationContext)
+            runCatching { com.martin.ruby.reminders.ReminderStore(applicationContext).rescheduleAll() }
+                .onFailure { com.martin.ruby.log.SensingLog.add("Reminders: couldn't schedule them on start: ${it.message}") }
         }
 
         // Ask the first time the app opens (or the first time after an update adds a permission).
@@ -491,6 +496,8 @@ class MainActivity : ComponentActivity() {
         startSensingIfEnabled()
         // Background listening can only start while Ruby is on screen.
         Listening.appShown(this)
+        // A reminder whose alarm was late goes off now, rather than waiting past its time.
+        lifecycleScope.launch { runCatching { com.martin.ruby.reminders.ReminderStore(applicationContext).catchUp("Ruby was opened") } }
         // Free mode: check Gemini Nano, and make any summaries that are due while Ruby is open.
         lifecycleScope.launch {
             FreeMode.refresh()

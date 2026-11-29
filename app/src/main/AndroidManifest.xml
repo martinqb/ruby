@@ -38,8 +38,10 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
-    <!-- Reminders: exact timing (Android 12+ asks the user to allow it in Settings). -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Reminders: exact timing. Android 13+ grants USE_EXACT_ALARM at install (nothing to turn
+         on); Android 12 asks the user to allow SCHEDULE_EXACT_ALARM in Settings. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <!-- Voice: hearing the user when they tap Talk. Asked for the first time they do. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

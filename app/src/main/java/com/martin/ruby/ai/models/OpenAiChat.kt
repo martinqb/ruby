@@ -344,7 +344,7 @@ class OpenAiChat(
             history.dropWhile { !it.fromUser }.forEach { turn ->
                 messages.put(
                     JSONObject().put("role", if (turn.fromUser) "user" else "assistant")
-                        .put("content", if (turn.fromUser) turn.sent ?: turn.text else turn.text)
+                        .put("content", if (turn.fromUser) turn.sent ?: turn.text else turn.historyText)
                 )
             }
             return messages

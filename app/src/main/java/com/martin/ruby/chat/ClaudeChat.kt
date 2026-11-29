@@ -47,7 +47,25 @@ data class ChatTurn(
      * the reminder again).
      */
     val transcript: ReplyTranscript? = null,
-)
+    /**
+     * Only what her tools did in this reply ("Reminder set: Call Tom, Sat, Nov 28, 2026, 8:49 PM"),
+     * apart from [actions]' other notes ("Answered by ..."), so a later engine sees it too.
+     */
+    val toolActions: List<String> = emptyList(),
+) {
+    /**
+     * This turn as any engine's history should carry it: for Ruby's turns, a short line of what
+     * her tools did before her words. When the engine changes, the new one would otherwise see
+     * only "I've set a reminder" with nothing behind it. Claude's own turns with a [transcript]
+     * are sent with their real tool calls instead.
+     */
+    val historyText: String
+        get() {
+            if (fromUser || toolActions.isEmpty()) return text
+            val line = "(Ruby's phone, during this reply: ${toolActions.joinToString("; ") { it.trimEnd('.') }}.)"
+            return if (text.trim() == toolActions.joinToString("\n").trim()) line else "$line\n$text"
+        }
+}
 
 /** One reply's messages as they went to and from the API, to send again unchanged. */
 class ReplyTranscript internal constructor(
@@ -151,7 +169,7 @@ class ClaudeChat(apiKey: String, baseUrl: String? = null) {
                                 }
                                 transcript.final?.let { addMessage(replayed(it)) }
                             }
-                            else -> addAssistantMessage(turn.text)
+                            else -> addAssistantMessage(turn.historyText)
                         }
                     }
                     rounds.forEach { (message, results) ->
@@ -366,11 +384,14 @@ class ClaudeChat(apiKey: String, baseUrl: String? = null) {
             memories: String?,
             /** What the phone has done with the radio, if anything (see [com.martin.ruby.radio.Radio.note]). */
             radio: String? = null,
+            /** Reminders that went off or ended lately, with what became of them (see [com.martin.ruby.reminders.ReminderText.recentNote]). */
+            recentReminders: String? = null,
         ): String = buildString {
             append("[Right now: ")
             if (context != null) append("$context · ")
             append("$now]\n")
             if (reminders != null) append("[$reminders]\n")
+            if (recentReminders != null) append("[$recentReminders]\n")
             if (radio != null) append("[$radio]\n")
             if (places != null) append("[$places]\n")
             if (memories != null) append("[$memories]\n\n")
