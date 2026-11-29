@@ -1,5 +1,14 @@
 # Ruby: Context-Aware Android Agent
 
+## Rule: never wipe Ruby on Martin's phone (permanent)
+
+Martin's phone (Galaxy S26 Ultra) runs his real, daily-use Ruby, with her memory since day one. On Nov 28, 2026, a `connectedAndroidTest` run uninstalled Ruby when it finished and wiped her data from the phone.
+
+- **Never** run `connectedAndroidTest`, `connectedCheck`, `uninstallDebug`/`uninstallAll`, `adb uninstall`, `pm clear`, `adb shell pm uninstall`, `run-as ... rm`, or any other command that uninstalls Ruby, clears her data or wipes her on Martin's phone.
+- Instrumented tests (`connectedAndroidTest`) run on the **emulator** only.
+- On Martin's phone, only `adb install -r` (which keeps her data) and `adb shell am instrument` (which runs an already-installed test without uninstalling anything) are allowed.
+- Always ask Martin before running anything on the phone other than a normal `adb install -r`.
+
 ## Build Plan
 
 A beginner-friendly, step-by-step plan for building an Android app that senses what you're doing (driving, walking, at home), keeps that sensing private on the phone, and sends short context labels to Claude.
