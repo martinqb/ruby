@@ -27,14 +27,7 @@ object MemoryRecall {
      * "the") are left out, since nearly every message has them. Null if nothing's left.
      */
     fun ftsQuery(message: String): String? {
-        val words = message
-            .lowercase(Locale.ROOT)
-            .split(Regex("[^\\p{L}\\p{N}]+"))
-            // Short words say little, but numbers ("36 psi", "5") can matter.
-            .filter { it.length >= 3 || (it.isNotEmpty() && it.all(Char::isDigit)) }
-            .filter { it !in COMMON_WORDS }
-            .distinct()
-            .take(MAX_WORDS)
+        val words = words(message)
         // Hyphenated words ("to-do", "wi-fi") as phrases, since their short parts are left out above.
         val compounds = Regex("[\\p{L}\\p{N}]+(?:-[\\p{L}\\p{N}]+)+").findAll(message.lowercase(Locale.ROOT))
             .map { it.value.replace('-', ' ') }
@@ -43,6 +36,16 @@ object MemoryRecall {
         if (words.isEmpty() && compounds.isEmpty()) return null
         return (compounds.map { "\"$it\"" } + words.map { "\"$it\"*" }).joinToString(" OR ")
     }
+
+    /** The meaningful words of [message] that recall searches for (common words left out), at most [MAX_WORDS]. */
+    fun words(message: String): List<String> = message
+        .lowercase(Locale.ROOT)
+        .split(Regex("[^\\p{L}\\p{N}]+"))
+        // Short words say little, but numbers ("36 psi", "5") can matter.
+        .filter { it.length >= 3 || (it.isNotEmpty() && it.all(Char::isDigit)) }
+        .filter { it !in COMMON_WORDS }
+        .distinct()
+        .take(MAX_WORDS)
 
     /** How many project knowledge notes go with one message, and how long each may be. */
     const val MAX_KNOWLEDGE = 2

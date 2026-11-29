@@ -15,6 +15,7 @@ import com.martin.ruby.log.SensingLog
 import com.martin.ruby.memory.MemoryMessage
 import com.martin.ruby.memory.MemoryRecall
 import com.martin.ruby.memory.MemoryStore
+import com.martin.ruby.memory.NotePicking
 import com.martin.ruby.data.PlaceStore
 import com.martin.ruby.radio.PresetStore
 import com.martin.ruby.radio.Radio
@@ -268,7 +269,10 @@ object ChatSession {
             // and place lists only when the message is about reminders.
             val lite = engine == AiEngine.LOCAL
             val reminderTalk = !lite || ModelEngine.aboutReminders(message)
-            val sentMemories = if (lite) memories.take(ModelEngine.LITE_NOTES) else memories
+            // The lite prompt keeps only notes that really match; the others go to every other engine.
+            val pick = if (lite) NotePicking.lite(memories, message, ModelEngine.LITE_NOTES) else NotePicking.all(memories)
+            val sentMemories = pick.sent
+            logNotes(_ui.value.modelLabel ?: engine.label, lite, message, pick, engine)
             // The date and time go with every message, for every engine.
             val now = "${ReminderText.time(System.currentTimeMillis())} (${ZoneId.systemDefault().id})"
             val turn = ChatTurn(
@@ -510,6 +514,21 @@ object ChatSession {
         "Saved places: " + (names.joinToString(", ").ifEmpty { "none" }) + "."
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * Exactly which memory and project knowledge notes go with this message, where each came
+     * from, and which were left out, so the answer can be checked against them. On the on-screen
+     * log and in logcat ("RubyNotes"). Free mode's reminder requests don't use the notes.
+     */
+    private fun logNotes(label: String, lite: Boolean, message: String, pick: NotePicking.Pick, engine: AiEngine) {
+        val lines = NotePicking.log(label, lite, message, pick).toMutableList()
+        if (engine == AiEngine.FREE && FreeReminders.kindOf(message) != null && pick.sent.isNotEmpty()) {
+            lines[0] += " (Free mode's reminder helper answers this one and doesn't use them.)"
+        }
+        // Newest first on screen, so add the details first and the heading last (it shows on top).
+        lines.asReversed().forEach(SensingLog::add)
+        lines.forEach { android.util.Log.i("RubyNotes", it) }
     }
 
     /** Related past messages, or none if memory can't be searched (the chat still works). */
