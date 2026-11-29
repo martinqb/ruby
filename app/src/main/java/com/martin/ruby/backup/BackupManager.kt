@@ -57,6 +57,7 @@ class BackupManager(context: Context) {
                 messageCount = snapshot.messageCount,
                 database = snapshot.database,
                 wal = snapshot.wal,
+                settings = runCatching { com.martin.ruby.voice.VoiceSettings(appContext).backupValues() }.getOrDefault(emptyMap()),
             )
             BackupCrypto.seal(header, backupKey, contents.pack())
         }
@@ -122,6 +123,9 @@ class BackupManager(context: Context) {
         // The backup brought its reminders along; Android needs their alarms set again.
         runCatching { ReminderStore(appContext).rescheduleAll() }
             .onFailure { SensingLog.add("Couldn't schedule restored reminders: ${it.message}") }
+        // The voice choice saved with the backup (backups before Nov 29, 2026 don't have one).
+        runCatching { com.martin.ruby.voice.VoiceSettings(appContext).restoreValues(contents.settings) }
+            .onFailure { SensingLog.add("Couldn't restore the voice choice: ${it.message}") }
         // An older backup has an older overview (or none): bring her project knowledge up to date.
         runCatching { com.martin.ruby.memory.ProjectKnowledge.sync(appContext) }
             .onFailure { SensingLog.add("Couldn't update project knowledge after restoring: ${it.message}") }

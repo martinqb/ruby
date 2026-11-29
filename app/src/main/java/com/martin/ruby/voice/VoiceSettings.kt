@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.martin.ruby.data.dataStore
 import com.martin.ruby.ui.orb.OrbTheme
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** When Ruby reads her replies aloud. */
@@ -48,12 +49,29 @@ class VoiceSettings(private val context: Context) {
         VoicePrefs(
             mode = p[Keys.MODE]?.let { name -> SpeakMode.entries.firstOrNull { it.name == name } } ?: SpeakMode.AUTO,
             engine = p[Keys.ENGINE]?.let { name -> VoiceEngine.entries.firstOrNull { it.name == name } } ?: VoiceEngine.KOKORO,
-            kokoroSpeaker = p[Keys.KOKORO_SPEAKER]?.let { name -> KokoroSpeaker.entries.firstOrNull { it.name == name } }
-                ?: KokoroSpeaker.HEART,
+            kokoroSpeaker = KokoroSpeaker.fromName(p[Keys.KOKORO_SPEAKER]),
             style = VoiceStyle(speed = p[Keys.SPEED] ?: 1.0f, pitch = p[Keys.PITCH] ?: 1.0f),
             showOrb = p[Keys.SHOW_ORB] ?: true,
             orbTheme = p[Keys.ORB_THEME]?.let { name -> OrbTheme.entries.firstOrNull { it.name == name } } ?: OrbTheme.AURORA,
         )
+    }
+
+    /**
+     * The voice choice, for Ruby's own Drive backup (which otherwise holds only her memory), so a
+     * restore brings it back: Android's backup of the settings doesn't always run, or restore.
+     */
+    suspend fun backupValues(): Map<String, String> {
+        val p = prefs.first()
+        return mapOf(BACKUP_ENGINE to p.engine.name, BACKUP_SPEAKER to p.kokoroSpeaker.name)
+    }
+
+    /** Puts back the voice choice from a backup; unknown or missing values change nothing. */
+    suspend fun restoreValues(values: Map<String, String>) {
+        val engine = values[BACKUP_ENGINE]?.let { n -> VoiceEngine.entries.firstOrNull { it.name == n } }
+        val speaker = values[BACKUP_SPEAKER]?.let { n -> KokoroSpeaker.entries.firstOrNull { it.name == n } }
+        if (engine == null && speaker == null) return
+        val p = prefs.first()
+        save(p.copy(engine = engine ?: p.engine, kokoroSpeaker = speaker ?: p.kokoroSpeaker))
     }
 
     suspend fun save(prefs: VoicePrefs) {
@@ -66,5 +84,10 @@ class VoiceSettings(private val context: Context) {
             p[Keys.SHOW_ORB] = prefs.showOrb
             p[Keys.ORB_THEME] = prefs.orbTheme.name
         }
+    }
+
+    companion object {
+        const val BACKUP_ENGINE = "voice.engine"
+        const val BACKUP_SPEAKER = "voice.kokoroSpeaker"
     }
 }

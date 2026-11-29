@@ -58,8 +58,11 @@ object VoiceSession {
 
     private var appContext: Context? = null
     private var voice: RubyVoice? = null
-    /** What the current [voice] was made for: its engine and Kokoro speaker. */
-    private var voiceKey: Pair<VoiceEngine, KokoroSpeaker>? = null
+    /** What the current [voice] was made for. Changing Kokoro's speaker keeps the voice (it's instant). */
+    private var voiceKey: VoiceEngine? = null
+
+    /** A Kokoro voice just for samples in the voice browser, when Ruby's own voice isn't Kokoro. */
+    private var sampler: KokoroVoice? = null
     private var lastPrefs: VoicePrefs? = null
     private var voiceWatch: Job? = null
     private var ears: RubyEars? = null
@@ -235,6 +238,30 @@ object VoiceSession {
 
     fun dismissNote() = _ui.update { it.copy(note = null) }
 
+    /**
+     * Plays [speaker]'s sample line, on the phone and offline, for the voice browser. Uses Ruby's
+     * own Kokoro voice when that's what she speaks with (so the model is already loaded), or a
+     * separate one otherwise. Returns false if Kokoro isn't downloaded.
+     */
+    fun sample(context: Context, speaker: KokoroSpeaker): Boolean {
+        val app = context.applicationContext
+        if (!KokoroModel.isInstalled(app)) return false
+        onMain {
+            val own = voice as? KokoroVoice
+            val v = own ?: sampler ?: KokoroVoice(app, speaker).also { sampler = it }
+            if (own == null) voice?.stop()
+            v.sample(speaker.language.sample(speaker.label), speaker)
+        }
+        return true
+    }
+
+    /** Stops a sample; the voice browser calls it when it closes. */
+    fun stopSample() = onMain {
+        sampler?.close()
+        sampler = null
+        (voice as? KokoroVoice)?.stop()
+    }
+
     /** The Kokoro model finished downloading: switch to it if it's the chosen voice. */
     fun kokoroInstalled(context: Context) = onMain {
         lastPrefs?.let { useVoice(context.applicationContext, it) }
@@ -244,7 +271,12 @@ object VoiceSession {
         lastPrefs = prefs
         // Kokoro needs its model; until it's downloaded, Android text-to-speech speaks.
         val engine = if (prefs.engine == VoiceEngine.KOKORO && !KokoroModel.isInstalled(context)) VoiceEngine.ANDROID else prefs.engine
-        val key = engine to prefs.kokoroSpeaker
+        val key = engine
+        val speakerChanged = (voice as? KokoroVoice)?.let { it.speaker != prefs.kokoroSpeaker } == true
+        if (speakerChanged) {
+            (voice as KokoroVoice).setSpeaker(prefs.kokoroSpeaker)
+            SensingLog.add("Voice: Kokoro ${prefs.kokoroSpeaker.label} (${prefs.kokoroSpeaker.id}).")
+        }
         if (voiceKey != key || voice == null) {
             voice?.close()
             voiceWatch?.cancel()
