@@ -152,13 +152,15 @@ Permissions in this phase are sensitive (notifications, Do Not Disturb, health, 
 
 **Test:** away from home on mobile data, ask Ruby "Is my PC on?", then "Open Android Studio", and confirm both work and show up in the log.
 
-## Where we left off (Nov 28, 2026, evening)
+## Where we left off (Nov 28, 2026, night)
 
+- **Phone safety rule:** on Martin's phone, only `adb install -r` (keeps Ruby's data); ask Martin before running anything else there (see the rule at the top of CLAUDE.md). Instrumented tests run on the emulator; on the phone only `adb shell am instrument`, with his OK.
+- **On Martin's phone now:** the `models` build at `2a1926f` (audit fixes), installed with `adb install -r` Nov 28 night; his data, restored from Drive after the wipe, is intact.
 - **Done and merged into main:** Phases 1-6, the orb, the morning briefing, Kokoro voice, reminders, Free mode (Gemini Nano), radio (PR #11), listening modes and the lock-screen orb (PR #12), and now:
   - **Wake word screen fix and iHeartRadio status line** (PR #13, from `wake-fixes`): without "Display over other apps" she checks Android 14+'s "Full screen notifications" access, asks once for it in Voice settings, and with neither she turns the screen on herself; the "WEBN 102.7 stopped in iHeartRadio" line only appears when iHeartRadio stops on its own. Phone tests passed ("Display over other apps" was already on for Ruby during test 1).
   - **Project knowledge** (PR #14): Martin's overview is in her memory as notes ("Who created you?", "What's on your to-do list?" passed on the phone).
   - Martin is using these for a few days of real-world use: keep watching for anything that comes up.
-- **Models (`models` branch, WIP; audit fixes installed on Martin's phone Nov 28 night, retest pending):** two more engines beside Claude and Free mode, set up on the Models screen (AI dialog > Models…).
+- **Models (`models` branch, WIP; audit fixes installed on Martin's phone Nov 28 night; Martin's retest passed except two reminder bugs, below):** two more engines beside Claude and Free mode, set up on the Models screen (AI dialog > Models…).
   - **First phone test (Nov 27 build) failed on memory:** Qwen 3.5 9B and Gemma 4 E4B (5-6 GB) warned about memory, and Gemma 4 E4B never answered "what time is it?" (it kept thinking).
   - **On-phone models now (Nov 28):** two runtimes. **LiteRT-LM 0.20.0** (Google's, on the GPU, falling back to the processor; in Ruby's process) runs **Gemma 4 E2B** (`gemma-4-E2B-it.litertlm` from litert-community, 2.6 GB), the main preset: Google's published S26 Ultra test shows about 1.8 s to the first token. **llama.cpp** b12823 (its llama-server, context now 4,096) runs smaller GGUF presets: Qwen 3.5 4B (Q4_K_M, 2.7 GB), Qwen 3.5 2B (Q4_K_M, 1.3 GB) and Hermes 3 Llama 3.2 3B (Q4_K_M, 2.0 GB). Links, sizes and SHA-256 checked against Hugging Face. One on-phone model is loaded at a time, unloaded after 15 minutes unused. "Add another model" takes .gguf or .litertlm links.
   - **Big models moved to the PC:** Qwen 3.5 9B (`qwen3.5:9b`), Gemma 4 E4B (`gemma4:e4b`) and, in Martin's build, the uncensored Gemma 4 E4B (`hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M`) are "PC suggestions (Ollama)" with a Use button that fills in My PC with Ollama's model name. Their old phone files are still listed (to delete) only if they're on the phone.
@@ -177,7 +179,28 @@ Permissions in this phase are sensitive (notifications, Do Not Disturb, health, 
     - **Smaller:** a loaded model is stopped before its file is deleted; Cancel during "Loading…" stops llama.cpp's server, and closes a LiteRT-LM model as soon as its load returns.
     - **On-phone diagnostics:** `ModelToolsCheckTest` reports what each runtime sends the model with the tools. Run it on Martin's phone only with `adb install -r` and `adb shell am instrument` (see the rule at the top of CLAUDE.md).
   - Cloud or PC models as before: OpenAI-compatible entries (OpenRouter, Ollama and LM Studio on the PC), key stored encrypted, "Test connection", tool calling tested once; only low-risk tools (reminders) run from a model, enforced in code; web search, skills and thinking are Claude-only.
-- **Next:** Martin's retest of the models audit fixes (notes log, Gemma reminders, Hermes tools, Check again, Cancel while loading). Don't merge `models` until it passes. Then **calendar by voice** (below; a first draft is on the `calendar` branch, unfinished, not phone-tested).
+- **Retest of the audit fixes (Nov 28 night):** everything worked except two reminder bugs, both seen when switching models. Not fixed yet (only investigated; no code changed):
+  1. **Reminders don't carry over between engines.** "Call Tom" was set with one model (due 8:49 PM); after switching, the new model said Tom still needed a call and that no reminder had been set. Causes: (a) a Ruby turn from a model engine carries only its words into the next engine's history, not what her tools did (only Claude's own turns keep a tool transcript); (b) the reminders note lists only *waiting* ones, so a reminder that already went off looks like one never set. Planned fix, in this order:
+     - **First:** a "Recent reminders" note on every message, every engine (the last ~6 hours): each with its status and time, e.g. "call Tom: went off 8:49 PM, dismissed 8:52 PM". Needs new nullable columns (`endedMillis`, and a dismissed state from the notification's delete intent; snoozed = pending with `firedMillis` set), database version 5 with an AutoMigration.
+     - Each Ruby turn's tool actions (e.g. "Reminder set: call Tom, Sat, Nov 28, 2026, 8:49 PM") go as a short line with her words in the history for every engine (on-phone, PC, Free mode, and Claude's plain-text turns). Store tool actions apart from the notes under a reply ("Answered by …"). Keep the tool definitions unchanged within a conversation (PR #5's thinking-signature problem).
+     - `list_reminders` (and Free mode's list) also returns the recent ones with their status.
+     - Don't save reminder events as memory notes (they'd crowd out real notes for small models); the reminders table, which is backed up, keeps the history.
+  2. **Reminders never fired, and overdue ones stayed listed as waiting** ("check the oven in 3 minutes" still waiting 7-8 minutes later). Notifications are allowed; Ruby isn't listed under Special access > Alarms & reminders. Findings so far:
+     - Ruby schedules with `setExactAndAllowWhileIdle` only if `canScheduleExactAlarms()`, else inexact `setAndAllowWhileIdle`. On Android 14+ `SCHEDULE_EXACT_ALARM` is denied by default for a fresh install, and the wipe made the reinstall a fresh install, so reminders were almost certainly inexact (Android may hold those for many minutes). No Android 17 change to exact alarms was found.
+     - Rescheduling is already wired: after a restore (`BackupManager.restore`), a reboot and an update (`BootReceiver`, `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`), and when exact alarms are allowed. But `BootReceiver` swallows failures without logging.
+     - Nothing fires a reminder whose time passed while its alarm was late, so it stays "pending" and is listed as waiting.
+     - The reinstall reset the battery setting (likely "Optimized" again); not checked on the phone (that needs Martin's OK).
+     - Planned fix: add `USE_EXACT_ALARM` (granted at install, no toggle; Play allows it only for alarm or calendar apps, so revisit for a public build) and keep `SCHEDULE_EXACT_ALARM` with `maxSdkVersion="32"`; a catch-up that fires overdue reminders (late) on opening Ruby, before every chat message's notes, in the list tools and the Reminders screen, plus a 15-minute WorkManager safety net; never list an overdue reminder as waiting; log every firing with how late it was and whether the notification could show; log alarm health on each new reminder (exact allowed, battery optimization, standby bucket, notifications and channel) and show it on the Reminders screen; log `BootReceiver` failures. If still late, try `setAlarmClock`.
+     - Optional read-only check on the phone, only with Martin's OK: `adb shell dumpsys alarm` and `adb shell dumpsys deviceidle` for Ruby's alarms and battery state.
+- **Retest list waiting for Martin (after the reminder fixes):**
+  1. Set "remind me in 2 minutes to test" with any model: it must fire on time with the screen off.
+  2. Set a reminder with one model (e.g. Qwen 3.5 2B), let it fire and tap Done; switch to another (Gemma, then Claude) and ask "did I set a reminder for that?": it must say it went off and was done.
+  3. Set a reminder, switch models before it fires, and ask for your reminders: it shows as waiting, then after it fires, as gone off.
+  4. Ask for your reminders after one's time has passed: never listed as still waiting.
+  5. Snooze one, dismiss (swipe) another, cancel a third; ask "what happened to my reminders?" in each engine.
+  6. Reboot the phone with a reminder waiting: it still fires.
+  7. Reminders screen shows exact timing on and the alarm health line.
+- **Next:** fix the two reminder bugs on `models` (recent-reminders note first), install with `adb install -r`, then Martin's retest above. Don't merge `models` until it passes. Then **calendar by voice** (below; a first draft is on the `calendar` branch, unfinished, not phone-tested).
 
 ## Next task: calendar by voice
 
