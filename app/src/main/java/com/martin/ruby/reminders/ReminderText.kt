@@ -56,6 +56,12 @@ object ReminderText {
         }
     }
 
+    /** "2026-11-24 17:00", "2026-11-24t17:00Z" or "2026-11-24T17:00:00.000-05:00" as "2026-11-24T17:00...". */
+    private fun lenient(text: String): String = text.trim()
+        .replace(Regex("^(\\d{4}-\\d{2}-\\d{2})[ tT]+(\\d)"), "$1T$2")
+        .replace(Regex("(Z|[+-]\\d{2}:?\\d{2})$", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("(\\d{2}:\\d{2}(:\\d{2})?)\\.\\d+$"), "$1")
+
     /** Either the time in millis, or why the text isn't a usable reminder time. */
     sealed interface Parsed {
         data class Ok(val millis: Long) : Parsed
@@ -64,11 +70,13 @@ object ReminderText {
 
     /**
      * Reads a local date and time like "2026-11-24T17:00" (seconds optional) in [zone].
-     * It must be in the future (a minute's slack allowed) and within two years.
+     * It must be in the future (a minute's slack allowed) and within two years. Small models
+     * also write "2026-11-24 17:00" or add a zone ("Z", "+00:00", "-05:00") to a time they mean
+     * as local; those are read as the same local time.
      */
     fun parse(text: String, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Parsed {
         val local = try {
-            LocalDateTime.parse(text.trim())
+            LocalDateTime.parse(lenient(text))
         } catch (e: DateTimeParseException) {
             return Parsed.Bad("\"$text\" isn't a date and time like 2026-11-24T17:00.")
         }

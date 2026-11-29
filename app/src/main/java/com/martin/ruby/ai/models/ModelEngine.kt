@@ -196,7 +196,27 @@ object ModelEngine {
 
     /** Whether a message is about reminders, so the lite prompt carries the reminder tools (and the reminder list). */
     fun aboutReminders(message: String): Boolean =
-        FreeReminders.kindOf(message) != null || Regex("\\bremind(er|ers)?\\b").containsMatchIn(message.lowercase(Locale.ROOT))
+        FreeReminders.kindOf(message) != null || REMINDER_TALK.containsMatchIn(message.lowercase(Locale.ROOT))
+
+    /** "remind", "reminders", and the other ways people ask for one: "wake me", "an alarm", "don't forget", "ping me". */
+    private val REMINDER_TALK = Regex(
+        "\\bremind(s|ed|er|ers|ing)?\\b|\\bwake me\\b|\\balarms?\\b|\\bdon'?t (let me )?forget\\b|\\b(ping|nudge|alert) me\\b"
+    )
+
+    /**
+     * Whether a reply says a reminder was set, added or scheduled. When no tool did it, a small
+     * model made it up: Ruby then says plainly under the reply that nothing was set.
+     */
+    fun claimsReminder(reply: String): Boolean {
+        val r = reply.lowercase(Locale.ROOT)
+        return Regex("\\b(remind|alarm)").containsMatchIn(r) &&
+            Regex("\\b(set|added|created|scheduled|saved)\\b").containsMatchIn(r) &&
+            !Regex("\\b(can'?t|cannot|couldn'?t|unable|not able|wasn'?t|isn'?t|didn'?t|no reminder|want me|should i|shall i|would you like|do you want)\\b").containsMatchIn(r)
+    }
+
+    /** Shown under a reply that claims a reminder no tool set. */
+    fun noReminderSetNote(label: String) =
+        "No reminder was actually set: $label said so without using the reminder tool. Try asking again, or use Claude."
 
     /**
      * The turns sent with the lite prompt: the last [LITE_TURNS], with only the newest message's

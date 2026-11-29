@@ -38,7 +38,8 @@ class OpenAiChat(
     private val readTimeoutMs: Int = if (local) 600_000 else 180_000,
 ) : ModelChat {
 
-    data class Reply(val text: String, val actions: List<String>)
+    /** A model's answer: its [text], what its tools did ([actions]), and which tools ran ([toolsRun]). */
+    data class Reply(val text: String, val actions: List<String>, val toolsRun: List<String> = emptyList())
 
     /**
      * Sends [history] (ending with the user's newest message, already composed with Ruby's notes)
@@ -69,6 +70,7 @@ class OpenAiChat(
             val specs = toolBox?.let { ModelSafety.offered(ReminderTools.SPECS.map { s -> s.name }) }
                 ?.let { allowed -> ReminderTools.SPECS.filter { it.name in allowed } }.orEmpty()
             val actions = mutableListOf<String>()
+            val ran = mutableListOf<String>()
             val shown = mutableListOf<String>()
             var round = 0
             while (true) {
@@ -80,7 +82,7 @@ class OpenAiChat(
                     if (parsed.text.isNotBlank()) shown += parsed.text.trim()
                     messages.put(assistantWithTools(parsed))
                     for (call in parsed.toolCalls) {
-                        val result = runTool(toolBox, call, actions)
+                        val result = runTool(toolBox, call, actions, ran)
                         messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result))
                     }
                     round++
@@ -89,11 +91,11 @@ class OpenAiChat(
                 val all = join(shown + parsed.text.trim())
                 finished = true
                 if (all.isEmpty()) {
-                    if (actions.isNotEmpty()) return@withContext Reply(actions.joinToString("\n"), actions)
+                    if (actions.isNotEmpty()) return@withContext Reply(actions.joinToString("\n"), actions, ran)
                     throw ClaudeChat.ChatError("$label sent back an empty reply. Try again.")
                 }
                 val cut = if (parsed.finish == "length") "\n\n(The reply was too long and got cut off.)" else ""
-                return@withContext Reply(all + cut, actions)
+                return@withContext Reply(all + cut, actions, ran)
             }
             @Suppress("UNREACHABLE_CODE")
             throw IllegalStateException()
@@ -262,21 +264,9 @@ class OpenAiChat(
         }
     }
 
-    private suspend fun runTool(toolBox: ToolBox, call: ToolCall, actions: MutableList<String>): String {
-        // The safety rules, in code: only low-risk tools run straight from a model's call.
-        if (!ModelSafety.mayRun(call.name)) {
-            SensingLog.add("Models: $label asked for ${call.name}; not run (needs the user's yes, or not allowed).")
-            return ModelSafety.refusal(call.name)
-        }
-        val input = try {
-            jsonToMap(JSONObject(call.arguments.ifBlank { "{}" }))
-        } catch (e: org.json.JSONException) {
-            return "Error: the arguments weren't valid JSON."
-        }
-        val outcome = toolBox.run(call.name, input)
-        outcome.action?.let { actions += it }
-        return if (outcome.isError) "Error: ${outcome.result}" else outcome.result
-    }
+    // The safety rules, in code: only low-risk tools run straight from a model's call.
+    private suspend fun runTool(toolBox: ToolBox, call: ToolCall, actions: MutableList<String>, ran: MutableList<String>): String =
+        ModelSafety.run(label, toolBox, call.name, call.arguments, actions, ran)
 
     data class ToolCall(val id: String, val name: String, val arguments: String)
     data class Parsed(val text: String, val toolCalls: List<ToolCall>, val finish: String?, val usage: Usage? = null)

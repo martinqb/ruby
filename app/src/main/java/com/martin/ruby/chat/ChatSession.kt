@@ -368,8 +368,12 @@ object ChatSession {
         val reply = if (onPhone) withFirstTokenLimit(ready.label, ask) else ask {}
         if (onPhone) com.martin.ruby.ai.models.LocalServer.touch().also { com.martin.ruby.ai.models.LiteRtRunner.touch() }
         VoiceSession.replyFinished()
+        // A small model may say "I've set a reminder" without calling the tool: say plainly that nothing was set.
+        val madeUp = reply.toolsRun.isEmpty() && ModelEngine.claimsReminder(reply.text)
+        if (madeUp) SensingLog.add("Models: ${ready.label} said a reminder was set, but no tool set one.")
         val notes = listOf("Answered by ${ready.label}") +
-            (if (ready.toolsOn) emptyList() else listOf(ModelEngine.actionsOffNote(ready.label))) + reply.actions
+            (if (ready.toolsOn) emptyList() else listOf(ModelEngine.actionsOffNote(ready.label))) + reply.actions +
+            (if (madeUp) listOf(ModelEngine.noReminderSetNote(ready.label)) else emptyList())
         _ui.update { it.copy(turns = it.turns + ChatTurn(fromUser = false, text = reply.text, actions = notes)) }
         saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply.text)
     }

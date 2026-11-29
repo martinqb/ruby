@@ -1,6 +1,9 @@
 package com.martin.ruby.ai.models
 
+import com.martin.ruby.chat.ToolBox
+import com.martin.ruby.log.SensingLog
 import com.martin.ruby.reminders.ReminderTools
+import org.json.JSONObject
 
 /**
  * Ruby's safety rules for every model that isn't Claude, enforced by the phone in code, not left
@@ -41,6 +44,30 @@ object ModelSafety {
 
     /** The tools offered to a non-Claude model: only those it may run. */
     fun offered(tools: List<String>): List<String> = tools.filter(::mayRun)
+
+    /**
+     * Runs a model's tool call ([arguments] as JSON) if the rules allow it, for either runtime,
+     * and logs the call, its arguments and what came back, so a failed reminder can be traced.
+     * Returns what the model is told; the action (e.g. "Reminder set: ...") goes into [actions],
+     * and the tool's name into [ran] once it has run.
+     */
+    suspend fun run(label: String, box: ToolBox, name: String, arguments: String, actions: MutableList<String>, ran: MutableList<String>): String {
+        if (!mayRun(name)) {
+            SensingLog.add("Models: $label asked for $name; not run (needs the user's yes, or not allowed).")
+            return refusal(name)
+        }
+        val input = try {
+            OpenAiChat.jsonToMap(JSONObject(arguments.ifBlank { "{}" }))
+        } catch (e: org.json.JSONException) {
+            SensingLog.add("Models: $label called $name with arguments that aren't JSON: ${arguments.take(200)}")
+            return "Error: the arguments weren't valid JSON."
+        }
+        val outcome = box.run(name, input)
+        SensingLog.add("Models: $label called $name(${arguments.take(200)}) -> " + (if (outcome.isError) "error: " else "") + outcome.result.take(200))
+        outcome.action?.let { synchronized(actions) { actions += it } }
+        synchronized(ran) { ran += name }
+        return if (outcome.isError) "Error: ${outcome.result}" else outcome.result
+    }
 
     /** What Claude can do that other models can't; shown as unavailable on the models screen. */
     val CLAUDE_ONLY = listOf("Web search", "Skills", "Thinking")

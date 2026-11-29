@@ -139,9 +139,10 @@ class LiteRtChat(private val engine: Engine, private val label: String) : ModelC
         val last = turns.lastOrNull() ?: throw ClaudeChat.ChatError("Nothing to answer.")
         val earlier = turns.dropLast(1).map { t -> if (t.fromUser) Message.user(t.text) else Message.model(t.text) }
         val actions = mutableListOf<String>()
+        val ran = mutableListOf<String>()
         val tools = toolBox?.let { box ->
             val allowed = ModelSafety.offered(ReminderTools.SPECS.map { it.name })
-            ReminderTools.SPECS.filter { it.name in allowed }.map { spec -> tool(PhoneTool(spec.name, OpenAiChat.toolJson(spec), box, actions)) }
+            ReminderTools.SPECS.filter { it.name in allowed }.map { spec -> tool(PhoneTool(label, spec.name, OpenAiChat.toolJson(spec), box, actions, ran)) }
         }.orEmpty()
         val conversation = try {
             engine.createConversation(
@@ -194,10 +195,10 @@ class LiteRtChat(private val engine: Engine, private val label: String) : ModelC
         }
         val text = sb.toString().trim()
         if (text.isEmpty()) {
-            if (actions.isNotEmpty()) return@withContext OpenAiChat.Reply(actions.joinToString("\n"), actions)
+            if (actions.isNotEmpty()) return@withContext OpenAiChat.Reply(actions.joinToString("\n"), actions, ran)
             throw ClaudeChat.ChatError("$label sent back an empty reply. Try again.")
         }
-        OpenAiChat.Reply(text, actions)
+        OpenAiChat.Reply(text, actions, ran)
     }
 
     /** The same check as for other models: asked to use a clock tool, does it call it? Nothing on the phone is changed. */
@@ -235,24 +236,18 @@ class LiteRtChat(private val engine: Engine, private val label: String) : ModelC
 
     /** A reminder tool for LiteRT-LM: described like the OpenAI one, run by the phone, only if [ModelSafety] allows. */
     private class PhoneTool(
+        private val label: String,
         private val name: String,
         private val openAiJson: JSONObject,
         private val box: ToolBox,
         private val actions: MutableList<String>,
+        private val ran: MutableList<String>,
     ) : OpenApiTool {
         override fun getToolDescriptionJsonString(): String = openAiJson.getJSONObject("function").toString()
 
-        override fun execute(paramsJsonString: String): String {
-            if (!ModelSafety.mayRun(name)) return ModelSafety.refusal(name)
-            val input = try {
-                OpenAiChat.jsonToMap(JSONObject(paramsJsonString.ifBlank { "{}" }))
-            } catch (e: org.json.JSONException) {
-                return "Error: the arguments weren't valid JSON."
-            }
-            val outcome = runBlocking { box.run(name, input) }
-            outcome.action?.let { synchronized(actions) { actions += it } }
-            return if (outcome.isError) "Error: ${outcome.result}" else outcome.result
-        }
+        // LiteRT-LM calls this on its own thread and waits for the answer.
+        override fun execute(paramsJsonString: String): String =
+            runBlocking { ModelSafety.run(label, box, name, paramsJsonString, actions, ran) }
     }
 }
 
