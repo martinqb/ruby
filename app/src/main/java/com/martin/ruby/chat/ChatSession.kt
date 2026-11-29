@@ -327,11 +327,13 @@ object ChatSession {
     private suspend fun replyWithClaude(appContext: Context, memory: MemoryStore, history: List<ChatTurn>, note: String?) {
         val client = client(appContext)
         val toolBox = tools ?: ReminderTools(appContext).also { tools = it }
+        (toolBox as? ReminderTools)?.startReply(history.lastOrNull { it.fromUser }?.text)
         val alter = breakNextMessage.also { breakNextMessage = false }
         val reply = client.reply(history.takeLast(MAX_TURNS_SENT).dropWhile { !it.fromUser }, toolBox, alter) { soFar ->
             _ui.update { it.copy(replying = soFar) }
             VoiceSession.replyProgress(soFar)
         }
+        val text = withSetTime(reply.text, toolBox)
         VoiceSession.replyFinished()
         _ui.update { state ->
             // If earlier thinking had to be dropped to get this reply, drop it from the
@@ -344,11 +346,11 @@ object ChatSession {
             val actions = listOfNotNull(note) + reply.actions
             state.copy(
                 turns = earlier + ChatTurn(
-                    fromUser = false, text = reply.text, actions = actions, transcript = reply.transcript, toolActions = reply.actions,
+                    fromUser = false, text = text, actions = actions, transcript = reply.transcript, toolActions = reply.actions,
                 )
             )
         }
-        saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply.text)
+        saveToMemory(memory, MemoryMessage.ROLE_RUBY, text)
     }
 
     /**
@@ -363,6 +365,7 @@ object ChatSession {
         // The lite prompt carries the reminder tools only when the message is about reminders.
         val offerTools = ready.toolsOn && (!ready.lite || ModelEngine.aboutReminders(message))
         val toolBox = if (offerTools) tools ?: ReminderTools(appContext).also { tools = it } else null
+        (toolBox as? ReminderTools)?.startReply(message)
         val history = if (ready.lite) ModelEngine.liteHistory(_ui.value.turns) else _ui.value.turns.takeLast(MAX_TURNS_SENT).dropWhile { !it.fromUser }
         val system = if (ready.lite) ModelEngine.liteSystem(ready.toolsOn, offerTools) else ModelEngine.system(ready.toolsOn)
         if (onPhone) _ui.update { it.copy(waiting = Waiting(SystemClock.elapsedRealtime())) }
@@ -377,15 +380,28 @@ object ChatSession {
         }
         val reply = if (onPhone) withFirstTokenLimit(ready.label, ask) else ask {}
         if (onPhone) com.martin.ruby.ai.models.LocalServer.touch().also { com.martin.ruby.ai.models.LiteRtRunner.touch() }
+        val text = withSetTime(reply.text, toolBox)
         VoiceSession.replyFinished()
         // A small model may say "I've set a reminder" without calling the tool: say plainly that nothing was set.
-        val madeUp = reply.toolsRun.isEmpty() && ModelEngine.claimsReminder(reply.text)
+        val madeUp = reply.toolsRun.isEmpty() && ModelEngine.claimsReminder(text)
         if (madeUp) SensingLog.add("Models: ${ready.label} said a reminder was set, but no tool set one.")
         val notes = listOf("Answered by ${ready.label}") +
             (if (ready.toolsOn) emptyList() else listOf(ModelEngine.actionsOffNote(ready.label))) + reply.actions +
             (if (madeUp) listOf(ModelEngine.noReminderSetNote(ready.label)) else emptyList())
-        _ui.update { it.copy(turns = it.turns + ChatTurn(fromUser = false, text = reply.text, actions = notes, toolActions = reply.actions)) }
-        saveToMemory(memory, MemoryMessage.ROLE_RUBY, reply.text)
+        _ui.update { it.copy(turns = it.turns + ChatTurn(fromUser = false, text = text, actions = notes, toolActions = reply.actions)) }
+        saveToMemory(memory, MemoryMessage.ROLE_RUBY, text)
+    }
+
+    /**
+     * [reply], plus "Set for 3:29 PM." when reminders were set in it and it doesn't already say
+     * their clock time, so a wrong time is heard and seen right away. The added words are spoken too.
+     */
+    private fun withSetTime(reply: String, toolBox: ToolBox?): String {
+        val times = (toolBox as? ReminderTools)?.timesSet().orEmpty()
+        val extra = com.martin.ruby.reminders.RelativeTime.confirmation(reply, times, System.currentTimeMillis()) ?: return reply
+        val text = if (reply.isBlank()) extra else reply.trimEnd() + " " + extra
+        VoiceSession.replyProgress(text)
+        return text
     }
 
     /**

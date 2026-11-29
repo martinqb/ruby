@@ -120,6 +120,42 @@ object ReminderText {
         .replace(Regex("(Z|[+-]\\d{2}:?\\d{2})$", RegexOption.IGNORE_CASE), "")
         .replace(Regex("(\\d{2}:\\d{2}(:\\d{2})?)\\.\\d+$"), "$1")
 
+    /**
+     * When a time reminder is due, from what the model sent ([at], [inMinutes]) and the amounts of
+     * time the user said ([said], from [RelativeTime.amounts]); the phone's clock does the math.
+     * - The user said one amount and no clock time or day: that amount from now, whatever the
+     *   model sent (a small model's arithmetic or hour can be off).
+     * - Otherwise the model's time, moved to the amount the user said if it's within 2 minutes of one.
+     * - Several amounts and a model time that matches none: an error asking for `in_minutes`.
+     */
+    fun dueFor(
+        at: String?, inMinutes: Double?, said: List<Long>, namesClock: Boolean, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault(),
+    ): Parsed {
+        if (said.size == 1 && !namesClock) return Parsed.Ok(nowMillis + said[0])
+        val fromModel: Parsed? = when {
+            inMinutes != null -> when {
+                inMinutes.isNaN() || inMinutes <= 0 -> Parsed.Bad("`in_minutes` must be more than 0.")
+                inMinutes > 2 * 366.0 * 24 * 60 -> Parsed.Bad("That's more than two years away.")
+                else -> Parsed.Ok(nowMillis + (inMinutes * 60_000).toLong())
+            }
+            at != null -> parse(at, nowMillis, zone)
+            else -> null
+        }
+        val wanted = (fromModel as? Parsed.Ok)?.millis
+        if (wanted != null) {
+            said.map { nowMillis + it }.minByOrNull { kotlin.math.abs(it - wanted) }
+                ?.takeIf { kotlin.math.abs(it - wanted) <= 2 * 60_000 }
+                ?.let { return Parsed.Ok(it) }
+        }
+        if (said.size > 1 && !namesClock) {
+            return Parsed.Bad(
+                "The user said " + said.joinToString(" and ") { "in " + RelativeTime.words(it) } +
+                    "; give `in_minutes` for this reminder."
+            )
+        }
+        return fromModel ?: if (said.size == 1) Parsed.Ok(nowMillis + said[0]) else Parsed.Bad("Give `in_minutes`, `at` or `place`.")
+    }
+
     /** Either the time in millis, or why the text isn't a usable reminder time. */
     sealed interface Parsed {
         data class Ok(val millis: Long) : Parsed

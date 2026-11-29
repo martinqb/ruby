@@ -24,6 +24,21 @@ class ReminderTools(context: Context) : ToolBox {
 
     override val tools: List<BetaTool> get() = DEFINITIONS
 
+    /** The user's message this reply is for, so "in 3 minutes" is read by the phone, not the model. */
+    @Volatile private var message: String? = null
+
+    /** When the reminders set during this reply are due, for [RelativeTime.confirmation]. */
+    private val setTimes = java.util.Collections.synchronizedList(mutableListOf<Long>())
+
+    /** Call before each reply: the user's newest message. */
+    fun startReply(userMessage: String?) {
+        message = userMessage
+        setTimes.clear()
+    }
+
+    /** The due times of reminders set since [startReply]. */
+    fun timesSet(): List<Long> = synchronized(setTimes) { setTimes.toList() }
+
     override suspend fun run(name: String, input: Map<*, *>): ToolOutcome = try {
         when (name) {
             SET -> set(input)
@@ -39,9 +54,20 @@ class ReminderTools(context: Context) : ToolBox {
     private suspend fun set(input: Map<*, *>): ToolOutcome {
         val text = (input["text"] as? String)?.trim().orEmpty()
         val at = (input["at"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val inMinutes = when (val v = input["in_minutes"]) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull()
+            else -> null
+        }
         val placeAsked = (input["place"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         if (text.isEmpty()) return ToolOutcome("`text` is missing.", isError = true)
-        if ((at == null) == (placeAsked == null)) return ToolOutcome("Give either `at` or `place`, not both or neither.", isError = true)
+        val now = System.currentTimeMillis()
+        val said = message?.let { RelativeTime.amounts(it) }.orEmpty()
+        val timeGiven = at != null || inMinutes != null
+        if (placeAsked != null && timeGiven) return ToolOutcome("Give a time (`in_minutes` or `at`) or a `place`, not both.", isError = true)
+        if (placeAsked == null && !timeGiven && said.size != 1) {
+            return ToolOutcome("Give `in_minutes` (for \"in 10 minutes\"), `at` (a clock time) or `place`.", isError = true)
+        }
 
         if (placeAsked != null) {
             // The places as they are now, not when the conversation started.
@@ -60,20 +86,35 @@ class ReminderTools(context: Context) : ToolBox {
             )
         }
 
-        return when (val parsed = ReminderText.parse(at!!, System.currentTimeMillis())) {
-            is ReminderText.Parsed.Bad -> ToolOutcome(parsed.why, isError = true)
-            is ReminderText.Parsed.Ok -> {
-                alreadySet(text, dueMillis = parsed.millis, place = null)?.let { return it }
-                val r = store.add(text, dueMillis = parsed.millis, place = null)
-                val time = ReminderText.time(parsed.millis)
-                ToolOutcome(
-                    "Reminder ${r.id} set for $time: $text." +
-                        if (ReminderAlarms.canBeExact(appContext)) "" else
-                            " Exact timing is off on this phone, so it may be a few minutes late.",
-                    action = "Reminder set: $text, $time",
-                )
+        val due = when (val d = ReminderText.dueFor(at, inMinutes, said, message?.let { RelativeTime.namesAClockTime(it) } ?: false, now)) {
+            is ReminderText.Parsed.Bad -> {
+                log("set_reminder(at=$at, in_minutes=$inMinutes) not set: ${d.why}")
+                return ToolOutcome(d.why, isError = true)
             }
+            is ReminderText.Parsed.Ok -> d.millis
         }
+        log(
+            "set_reminder(at=$at, in_minutes=$inMinutes); the user said " +
+                (if (said.isEmpty()) "no amount of time" else said.joinToString(" / ") { "in " + RelativeTime.words(it) }) +
+                "; set for ${ReminderText.time(due)} by the phone's clock (${java.time.ZoneId.systemDefault().id})"
+        )
+        alreadySet(text, dueMillis = due, place = null)?.let { return it }
+        val r = store.add(text, dueMillis = due, place = null)
+        setTimes += due
+        val time = ReminderText.time(due)
+        val clock = ReminderText.shortTime(due, now)
+        return ToolOutcome(
+            "Reminder ${r.id} set for $clock (${time}, in ${RelativeTime.words(due - now)}): $text. " +
+                "Tell the user the time it's set for: $clock." +
+                if (ReminderAlarms.canBeExact(appContext)) "" else
+                    " Exact timing is off on this phone, so it may be a few minutes late.",
+            action = "Reminder set: $text, $time",
+        )
+    }
+
+    private fun log(line: String) {
+        SensingLog.add("Reminders: $line")
+        runCatching { android.util.Log.i("RubyReminders", line) }
     }
 
     /**
@@ -128,8 +169,8 @@ class ReminderTools(context: Context) : ToolBox {
         val SPECS: List<ToolSpec> = listOf(
             ToolSpec(
                 SET,
-                "Set a reminder for the user. Give either `at` (a time) or `place` (arriving at a saved " +
-                    "place), not both. Ruby shows it as a notification then.",
+                "Set a reminder for the user. Give one of `in_minutes` (an amount of time from now), `at` (a " +
+                    "clock time) or `place` (arriving at a saved place). Ruby shows it as a notification then.",
                 mapOf(
                     "text" to mapOf(
                         "type" to "string",
@@ -137,8 +178,14 @@ class ReminderTools(context: Context) : ToolBox {
                     ),
                     "at" to mapOf(
                         "type" to "string",
-                        "description" to "Local date and time in the phone's time zone, as YYYY-MM-DDTHH:MM, e.g. " +
-                            "2026-11-24T17:00. Work it out from the current time in the user's message.",
+                        "description" to "Only for a clock time or date the user named (\"at 5 PM\", \"tomorrow at 9\"): " +
+                            "local date and time in the phone's time zone, as YYYY-MM-DDTHH:MM on a 24-hour clock. " +
+                            "For \"in 10 minutes\" or \"in 2 hours\", give `in_minutes` instead.",
+                    ),
+                    "in_minutes" to mapOf(
+                        "type" to "number",
+                        "description" to "For a reminder after an amount of time (\"in 3 minutes\", \"in an hour\"): " +
+                            "how many minutes from now, e.g. 3 or 60. The phone works out the clock time.",
                     ),
                     "place" to mapOf(
                         "type" to "string",

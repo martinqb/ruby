@@ -47,17 +47,25 @@ object ReminderAlarms {
         }
     }
 
+    /**
+     * Android's app standby bucket by name. 5 is "exempt": Android never holds the app back, which
+     * is what an app with unrestricted battery (or exact alarms granted) gets; it isn't in the
+     * public API, so it used to show as "other". 45 is restricted (Android 12+), 50 never used.
+     */
+    fun bucketName(bucket: Int): String = when (bucket) {
+        5 -> "exempt (never held back)"
+        android.app.usage.UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "active"
+        android.app.usage.UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "working set (used often)"
+        android.app.usage.UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "frequent"
+        android.app.usage.UsageStatsManager.STANDBY_BUCKET_RARE -> "rare (background work can wait)"
+        45 -> "restricted"
+        50 -> "never used"
+        else -> "bucket $bucket"
+    }
+
     fun health(context: Context): Health {
         val bucket = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            when (context.getSystemService(android.app.usage.UsageStatsManager::class.java)?.appStandbyBucket) {
-                android.app.usage.UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "active"
-                android.app.usage.UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "working set"
-                android.app.usage.UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "frequent"
-                android.app.usage.UsageStatsManager.STANDBY_BUCKET_RARE -> "rare"
-                45 -> "restricted" // STANDBY_BUCKET_RESTRICTED (Android 12+)
-                null -> null
-                else -> "other"
-            }
+            context.getSystemService(android.app.usage.UsageStatsManager::class.java)?.appStandbyBucket?.let { bucketName(it) }
         } else {
             null
         }

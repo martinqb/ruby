@@ -50,7 +50,11 @@ class FreeReminderRunner(context: Context, private val write: suspend (system: S
         val answer = write(FreeReminders.setPrompt(now, places), message)
         val request = FreeReminders.request(answer) ?: return couldNot("I couldn't make sense of that request.")
         if (!request.sure) return couldNot("the time or place wasn't clear enough.")
-        if ((request.at == null) == (request.place == null)) return couldNot("I need either a time or one of your saved places.")
+        // "In 3 minutes" is worked out on the phone from its own clock, not from Nano's arithmetic.
+        val said = com.martin.ruby.reminders.RelativeTime.amounts(message)
+        val named = com.martin.ruby.reminders.RelativeTime.namesAClockTime(message)
+        if (request.at != null && request.place != null) return couldNot("I need either a time or one of your saved places.")
+        if (request.at == null && request.place == null && said.size != 1) return couldNot("I need either a time or one of your saved places.")
 
         if (request.place != null) {
             val place = places.firstOrNull { it.equals(request.place, ignoreCase = true) }
@@ -64,7 +68,7 @@ class FreeReminderRunner(context: Context, private val write: suspend (system: S
                 action = "Reminder set: ${request.text}, when you get to $place",
             )
         }
-        return when (val parsed = ReminderText.parse(request.at!!, nowMillis)) {
+        return when (val parsed = ReminderText.dueFor(request.at, null, said, named, nowMillis)) {
             is ReminderText.Parsed.Bad -> couldNot(parsed.why)
             is ReminderText.Parsed.Ok -> {
                 ReminderText.duplicateOf(store.pending(), request.text, parsed.millis, null)?.let {
@@ -72,6 +76,7 @@ class FreeReminderRunner(context: Context, private val write: suspend (system: S
                 }
                 store.add(request.text, dueMillis = parsed.millis, place = null)
                 val time = ReminderText.time(parsed.millis)
+                SensingLog.add("Free mode reminder: Nano said at=${request.at}; set for $time by the phone's clock")
                 val late = if (ReminderAlarms.canBeExact(app)) "" else " Exact timing is off on this phone, so it may be a few minutes late."
                 Outcome(
                     "Done. I'll remind you to ${request.text.replaceFirstChar { it.lowercase() }}, $time.$late",

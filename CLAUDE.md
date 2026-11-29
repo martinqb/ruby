@@ -166,7 +166,7 @@ Permissions in this phase are sensitive (notifications, Do Not Disturb, health, 
 ### Where we left off (Nov 29, 2026)
 
 - **Phone safety rule:** on Martin's phone, only `adb install -r` (keeps Ruby's data); ask Martin before running anything else there (see the rule at the top of CLAUDE.md). Instrumented tests run on the emulator; on the phone only `adb shell am instrument`, with his OK.
-- **On Martin's phone now:** `models` with the voice browser merged in (PR #15) and the reminder fixes, installed with `adb install -r` Nov 29; his data, restored from Drive after the wipe, is intact. Memory's database is now version 5 (an older build can't open it).
+- **On Martin's phone now:** `models` with the voice browser merged in (PR #15) the reminder fixes and relative reminder times, installed with `adb install -r` Nov 29; his data, restored from Drive after the wipe, is intact. Memory's database is now version 5 (an older build can't open it).
 - **Voice browser (merged into `models` in PR #15, Nov 29; phone tests 1-8 passed, the backup check comes after the next nightly backup):** Voice settings show the chosen Kokoro voice and **Browse voices (23)**: all 20 American English voices (af_, am_) and the 3 Spanish ones (ef_dora, em_alex, em_santa), grouped by language, each with Play sample and Use this voice.
   - **No download needed:** Kokoro v1.0's `voices.bin`, already on the phone, holds all 54 voices (about 0.5 MB each); Ruby only listed 2. The browser reads how many voices the file has (its size / 522,240 bytes) and marks any it lacks; em_santa is speaker 53, the last.
   - **Switching is instant:** the speaker number goes with each line, so the loaded model stays (before, changing voice reloaded Kokoro).
@@ -209,15 +209,22 @@ Permissions in this phase are sensitive (notifications, Do Not Disturb, health, 
      - **Catch-up** (`ReminderStore.catchUp`): a time reminder past its time (30 s grace) that's still pending goes off now, marked late if over 5 minutes. Runs before each chat message, when reminders are listed (both tools), on opening Ruby or the Reminders screen, and every 15 minutes (`ReminderCatchUp`, WorkManager). The waiting list never shows a reminder past its time.
      - On every start Ruby schedules all waiting reminders again (as after a reboot, an update and a restore, which already did).
      - **Log:** each firing says how (alarm, catch-up, rescheduling), how late ("on time", "8 min late") and, if the notification couldn't show, why. Each new reminder and each rescheduling log the alarm health: exact alarms, battery optimized or not, app standby bucket, notifications. The Reminders screen shows that line and any problem. `BootReceiver` failures are logged.
-- **Retest list waiting for Martin (reminder fixes):**
-  1. Reminders screen: the health line says "Exact alarms: yes" and notifications on; note what it says about battery.
-  2. With the screen off, a 2-minute reminder ("remind me in 2 minutes to test") goes off on time; the log says "went off (its alarm) on time".
-  3. Set "call Tom in 3 minutes" with Qwen 3.5 2B; let it go off and swipe it away. Switch to Gemma, then Claude, and ask "Did I set a reminder to call Tom?": each says it went off and was dismissed.
-  4. Set a reminder with one model, switch models before it goes off, and ask "What reminders do I have?": it's waiting; after it goes off, it's listed as gone off, not waiting.
-  5. Snooze one, mark one Done and cancel one; ask "What happened to my reminders?" in Claude, Free mode and an on-phone model.
-  6. Reboot with a reminder waiting: it still goes off.
-  7. The voice backup check: after tonight's nightly backup, the backup has the voice choice (it's restored with the memory).
-- **Next:** Martin's retest of the reminder fixes (above). When it passes, merge `models` into main (models, voice browser, reminder fixes). Then **calendar by voice** (below; a first draft is on the `calendar` branch, unfinished, not phone-tested).
+- **Retest of the reminder fixes (Nov 29):** tests 1, 2 and 3 (carrying over, every model including the PC one) passed; "app standby: other" was Android's exempt bucket (5, not in the public API), now labeled "exempt (never held back)". Test 3 found a new bug: Gemma 4 E2B set "in 3 minutes" at 3:26 PM for 5:29 PM and "in 4 minutes" for 5:24 PM (Claude right). The log of what it sent was only on the phone's screen; most likely it copied the hour from the tool's example time (`2026-11-24T17:00`). Tests 4-6 not reported yet.
+- **Relative reminder times (`models`, Nov 29, not phone-tested):**
+  - `RelativeTime` reads amounts the user said ("in 3 minutes", "in four minutes", "in half an hour", "an hour and a half", "2 and a half hours", "10 mins from now", "in a couple of minutes", "in 2 days") on the phone; `ReminderText.dueFor` works out the clock time from the phone's clock and time zone. One amount and no clock time or day in the message: that amount, whatever the model sent. Otherwise the model's time, moved to a said amount within 2 minutes of it; with two amounts and no match, the tool asks the model for `in_minutes`. Same for every engine, Free mode included.
+  - `set_reminder` has a new `in_minutes` (number); `at` is only for a clock time the user named, with no example hour to copy. The tool result gives the clock time and asks the model to say it.
+  - **Ruby says the time back:** if her reply doesn't contain the clock time she set (or has a wrong one), "Set for 3:29 PM." is added to it, shown and spoken.
+  - **Log:** every set_reminder logs what the model sent, the amount the user said and the time set (on screen, and in logcat as `RubyReminders`); model tool calls also go to logcat (`RubyModels`).
+- **Models screen:** one section at a time. "On-phone models" / "Cloud or PC models" tabs under the engine buttons; tapping the On-phone or Cloud or PC engine shows its section.
+- **Retest list waiting for Martin (relative times):**
+  1. Reminders screen: the health line says "app standby: exempt (never held back)".
+  2. With Gemma 4 E2B: "remind me in 3 minutes to test" is set for 3 minutes from now, Ruby says "Set for [that time]", and it goes off then.
+  3. The same with Qwen 3.5 2B, Claude, Free mode and the PC model.
+  4. "Remind me in an hour and a half to stretch" with Gemma: set 90 minutes from now.
+  5. "Remind me in 5 minutes to stir and tomorrow at 9 AM to call the bank" with Claude: two reminders, each right.
+  6. Models screen: tapping On-phone model shows only on-phone models; Cloud or PC model shows only those; the two tabs switch too.
+  7. Tests 4-6 from the earlier list (switch before it goes off; snooze/done/cancel; reboot), and the voice backup check.
+- **Next:** Martin's retest (above). When it passes, merge `models` into main (models, voice browser, reminder fixes, relative times). Then **calendar by voice** (below; a first draft is on the `calendar` branch, unfinished, not phone-tested).
 
 ### Next task: calendar by voice
 

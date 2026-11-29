@@ -35,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -104,19 +106,42 @@ fun ModelsScreen(ui: ModelsUi, actions: ModelsActions, modifier: Modifier = Modi
                 " aren't available, and the phone enforces her safety rules itself.",
             style = small, color = muted,
         )
+        // One section shows at a time: the one for the engine tapped, or the one picked below.
+        var showRemote by rememberSaveable { mutableStateOf(ui.engine == AiEngine.REMOTE) }
         FlowRow {
             for (e in listOf(AiEngine.CLAUDE, AiEngine.FREE, AiEngine.LOCAL, AiEngine.REMOTE)) {
-                TextButton(onClick = { actions.onUseEngine(e) }, modifier = Modifier.testTag("use-${e.name}")) {
+                TextButton(onClick = {
+                    actions.onUseEngine(e)
+                    if (e == AiEngine.LOCAL) showRemote = false
+                    if (e == AiEngine.REMOTE) showRemote = true
+                }, modifier = Modifier.testTag("use-${e.name}")) {
                     Text((if (ui.engine == e) "✓ " else "") + e.label)
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
         HorizontalDivider()
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
+        Row {
+            for ((remote, title) in listOf(false to "On-phone models", true to "Cloud or PC models")) {
+                val shown = showRemote == remote
+                TextButton(
+                    onClick = { showRemote = remote },
+                    modifier = Modifier.testTag(if (remote) "section-remote" else "section-local")
+                        .semantics { selected = shown },
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (shown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
 
+        if (!showRemote) {
         // ---- On-phone models
-        Text("On-phone models", style = MaterialTheme.typography.titleMedium)
         Text(
             "Offline, no API key. One loads at a time, and it's unloaded after 15 minutes unused. " +
                 "Free space: ${RamCheck.gb(ui.freeBytes)} · Memory: ${RamCheck.gb(ui.totalRam)}.",
@@ -138,13 +163,8 @@ fun ModelsScreen(ui: ModelsUi, actions: ModelsActions, modifier: Modifier = Modi
             LocalModelCard(model, ui, actions)
         }
         AddLink(actions)
-
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider()
-        Spacer(Modifier.height(12.dp))
-
+        } else {
         // ---- Cloud or PC models
-        Text("Cloud or PC models", style = MaterialTheme.typography.titleMedium)
         Text(
             "Any OpenAI-compatible service. Keys are stored encrypted on the phone. Your messages and their memory " +
                 "notes go to that service to be answered.",
@@ -165,6 +185,7 @@ fun ModelsScreen(ui: ModelsUi, actions: ModelsActions, modifier: Modifier = Modi
             )
         } else {
             OutlinedButton(onClick = { adding = true }, modifier = Modifier.testTag("add-remote")) { Text("Add a service") }
+        }
         }
     }
 }

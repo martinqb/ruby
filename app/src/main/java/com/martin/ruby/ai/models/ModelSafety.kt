@@ -63,7 +63,9 @@ object ModelSafety {
             return "Error: the arguments weren't valid JSON."
         }
         val outcome = box.run(name, input)
-        SensingLog.add("Models: $label called $name(${arguments.take(200)}) -> " + (if (outcome.isError) "error: " else "") + outcome.result.take(200))
+        val line = "Models: $label called $name(${arguments.take(200)}) -> " + (if (outcome.isError) "error: " else "") + outcome.result.take(200)
+        SensingLog.add(line)
+        runCatching { android.util.Log.i("RubyModels", line) }
         outcome.action?.let { synchronized(actions) { actions += it } }
         synchronized(ran) { ran += name }
         return if (outcome.isError) "Error: ${outcome.result}" else outcome.result
