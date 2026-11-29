@@ -88,10 +88,9 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
         },
         onDelete = { m ->
             scope.launch {
-                if (choices.chosenLocal == m.id) {
-                    LocalServer.stop()
-                    store.chooseLocal(null)
-                }
+                // Stop it first if it's loaded, so its memory is freed before the file goes.
+                if (LocalServer.isLoaded(m.id)) LocalServer.stop()
+                if (choices.chosenLocal == m.id) store.chooseLocal(null)
                 LocalModels.delete(context, m)
             }
         },
@@ -110,6 +109,8 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
         },
         onRemoveLocal = { m ->
             scope.launch {
+                if (LocalServer.isLoaded(m.id)) LocalServer.stop()
+                if (choices.chosenLocal == m.id) store.chooseLocal(null)
                 LocalModels.delete(context, m)
                 store.removeLocal(m.id)
             }

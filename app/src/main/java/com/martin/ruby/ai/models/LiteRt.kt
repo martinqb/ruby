@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -78,6 +79,13 @@ object LiteRtRunner {
                     throw IllegalStateException("${model.name} couldn't load on this phone.")
                 }
             }
+            // Cancel while loading: LiteRT-LM can't be stopped partway, so close it as soon as it's loaded.
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                runCatching { loaded.close() }
+                SensingLog.add("Models: loading ${model.name} was cancelled; closed it (memory freed).")
+                LocalServer.report(LocalServer.Status.Off)
+                throw kotlinx.coroutines.CancellationException("Loading cancelled")
+            }
             engine = loaded
             modelId = model.id
             SensingLog.add("Models: ${model.name} loaded on the $backend in ${(SystemClock.elapsedRealtime() - started) / 100 / 10.0} s.")
@@ -90,6 +98,9 @@ object LiteRtRunner {
     private fun load(path: String, backend: Backend, app: Context): Engine =
         Engine(EngineConfig(modelPath = path, backend = backend, maxNumTokens = MAX_TOKENS, cacheDir = app.cacheDir.path))
             .also { it.initialize() }
+
+    /** Whether [id] is the model loaded right now. */
+    fun isLoaded(id: String): Boolean = modelId == id && engine != null
 
     /** Closes the model and frees its memory. */
     suspend fun stop() = lock.withLock { withContext(Dispatchers.IO) { closeLocked() } }

@@ -107,6 +107,7 @@ object LocalServer {
                 .apply { environment()["LD_LIBRARY_PATH"] = libs }
                 .start()
             modelId = model.id
+            try {
             while (System.currentTimeMillis() - started < LOAD_TIMEOUT_MS) {
                 val p = process
                 if (p == null || !p.isAlive) {
@@ -123,11 +124,20 @@ object LocalServer {
                 }
                 delay(500)
             }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Cancel while loading: stop the server, so the half-loaded model lets go of its memory.
+                stopLocked()
+                SensingLog.add("Models: loading ${model.name} was cancelled; stopped it (memory freed).")
+                throw e
+            }
             stopLocked()
             _status.value = Status.Failed("Loading took too long.")
             throw IllegalStateException("${model.name} took too long to load.")
         }
     }
+
+    /** Whether [modelId] is the model loaded on the phone right now, in either runtime. */
+    fun isLoaded(modelId: String): Boolean = (this.modelId == modelId && process?.isAlive == true) || LiteRtRunner.isLoaded(modelId)
 
     /** Stops every on-phone model (llama.cpp's server and LiteRT-LM) and frees their memory. */
     suspend fun stop() {
