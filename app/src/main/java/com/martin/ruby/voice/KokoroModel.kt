@@ -26,12 +26,6 @@ import java.net.URI
 import java.security.DigestInputStream
 import java.security.MessageDigest
 
-/** A Kokoro voice Ruby can use. [sid] is its speaker number in the model. */
-enum class KokoroSpeaker(val sid: Int, val label: String) {
-    HEART(3, "Heart"),
-    NICOLE(6, "Nicole"),
-}
-
 /**
  * The Kokoro voice model (Kokoro-82M v1.0, int8, packaged by sherpa-onnx): downloaded once,
  * over Wi-Fi, checked, and unpacked into no_backup, which Android's backup never copies.
@@ -58,6 +52,18 @@ object KokoroModel {
     val KEEP = setOf(MODEL, VOICES, TOKENS, LEXICON_US, "lexicon-gb-en.txt", "LICENSE", "README.md")
 
     private val REQUIRED = listOf(MODEL, VOICES, TOKENS, LEXICON_US)
+
+    /**
+     * How many voices the installed voices file holds: each is 510 x 256 floats (about 0.5 MB),
+     * and Kokoro v1.0's file has all 54, so every voice in [KokoroSpeaker] is already on the
+     * phone. Null if the file is missing or isn't a whole number of voices.
+     */
+    fun voiceCount(context: Context): Int? = voiceCount(File(dir(context), VOICES).takeIf { it.isFile }?.length())
+
+    fun voiceCount(bytes: Long?): Int? = bytes?.takeIf { it > 0 && it % VOICE_BYTES == 0L }?.let { (it / VOICE_BYTES).toInt() }
+
+    /** One voice in voices.bin: 510 rows of 256 floats. */
+    const val VOICE_BYTES = 510L * 256 * 4
     private const val WORK_NAME = "kokoro-download"
 
     /** Where the model lives once installed. */

@@ -38,7 +38,18 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Needs [KokoroModel] installed; [problem] says so otherwise.
  */
-class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVoice {
+class KokoroVoice(context: Context, speaker: KokoroSpeaker) : RubyVoice {
+
+    /**
+     * Who speaks. Changing it is instant: every voice is in the one voices file Kokoro has
+     * loaded, so only the speaker number sent with each line changes.
+     */
+    @Volatile var speaker: KokoroSpeaker = speaker
+        private set
+
+    fun setSpeaker(speaker: KokoroSpeaker) {
+        this.speaker = speaker
+    }
 
     private val _speaking = MutableStateFlow(false)
     override val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
@@ -67,8 +78,8 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
         .setAudioAttributes(attributes)
         .build()
 
-    /** Text to say, tagged with the [epoch] it was said in. */
-    private class Line(val epoch: Int, val text: String)
+    /** Text to say, tagged with the [epoch] it was said in, who says it, and whether it's Spanish. */
+    private class Line(val epoch: Int, val text: String, val speaker: KokoroSpeaker, val spanish: Boolean)
 
     /** Audio made for one line; [done] marks the end of a line (then [samples] is empty). */
     private class Chunk(val epoch: Int, val samples: FloatArray, val sampleRate: Int, val done: Boolean = false)
@@ -102,7 +113,15 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
         player.start()
     }
 
-    override fun say(text: String) {
+    override fun say(text: String) = say(text, speaker)
+
+    /** Stops whatever she's saying and says [text] in [voice], e.g. a voice's sample in the voice browser. */
+    fun sample(text: String, voice: KokoroSpeaker) {
+        stop()
+        say(text, voice)
+    }
+
+    private fun say(text: String, voice: KokoroSpeaker) {
         val clean = text.trim()
         if (clean.isEmpty() || closed || _problem.value != null) return
         synchronized(state) {
@@ -110,11 +129,14 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
             // each made quickly, so a long sentence after a short one doesn't leave a silence
             // while it's made (see KokoroText).
             val starting = !_speaking.value
-            val phrases = KokoroText.phrases(KokoroText.normalize(clean))
+            // A Spanish voice reads Spanish text with Spanish sounds; anything else goes through the
+            // English dictionary (English in a Spanish voice sounds like English with an accent).
+            val spanish = speaks(voice, clean)
+            val phrases = KokoroText.phrases(if (spanish) KokoroSpanish.normalize(clean) else KokoroText.normalize(clean))
             // At the start of a stretch of speech, short first pieces, so she starts talking soon.
             for (phrase in if (starting) KokoroText.leadIn(phrases) else phrases) {
                 pending.incrementAndGet()
-                lines.add(Line(epoch.get(), phrase))
+                lines.add(Line(epoch.get(), phrase, voice, spanish))
             }
             if (starting) {
                 _speaking.value = true
@@ -166,6 +188,9 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
     /** Turns words into Kokoro's sounds, from its dictionary. Maker thread only. */
     private var phonemizer: KokoroPhonemizer? = null
 
+    /** The sound symbols Kokoro knows (from tokens.txt), so Spanish sounds it lacks get stand-ins. Maker thread only. */
+    private var symbols: Set<Char>? = null
+
     private fun makeLoop() {
         try {
             while (!closed) {
@@ -193,9 +218,9 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
         // Ruby works out the sounds herself and hands Kokoro those, not text: given text, the
         // library skips every word its dictionary lacks (plurals, past tenses, possessives) and
         // any word with a quote or bracket stuck to it.
-        val sounds = phonemizer!!.phonemes(line.text)
+        val sounds = if (line.spanish) KokoroSpanish.fit(KokoroSpanish.phonemes(line.text), symbols) else phonemizer!!.phonemes(line.text)
         if (sounds.isNotBlank()) {
-            val config = GenerationConfig(sid = speaker.sid, speed = speed, phonemeCodepoints = arrayOf(sounds.codePoints().toArray()))
+            val config = GenerationConfig(sid = line.speaker.sid, speed = speed, phonemeCodepoints = arrayOf(sounds.codePoints().toArray()))
             engine.generateWithConfigAndCallback("", config, SampleSink { samples ->
                 hand(Chunk(line.epoch, samples, rate)) // false (stop making) once stopped
             })
@@ -235,6 +260,7 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
             reader.join()
             failed?.let { engine.release(); throw it }
             phonemizer = loaded
+            symbols = runCatching { readSymbols(File(modelDir, KokoroModel.TOKENS)) }.getOrNull()
             return engine.also { tts = it }
         } finally {
             _loading.value = false
@@ -429,6 +455,15 @@ class KokoroVoice(context: Context, private val speaker: KokoroSpeaker) : RubyVo
         private const val MAX_CHUNKS_AHEAD = 8
 
         /** Ruby's own reader of the model's US English dictionary (see [KokoroPhonemizer]). */
+        /** Whether [voice] says [text] in Spanish: a Spanish voice, and text that looks Spanish. */
+        fun speaks(voice: KokoroSpeaker, text: String): Boolean =
+            voice.language == KokoroLanguage.SPANISH && KokoroSpanish.looksSpanish(text)
+
+        /** The one-character symbols in Kokoro's tokens.txt ("symbol id" per line). */
+        fun readSymbols(file: File): Set<Char> = file.readLines().mapNotNull { line ->
+            line.substringBeforeLast(' ', "").takeIf { it.length == 1 }?.single()
+        }.toSet()
+
         fun loadPhonemizer(dir: File) = KokoroPhonemizer(
             File(dir, KokoroModel.LEXICON_US).bufferedReader().useLines { KokoroPhonemizer.load(it) }
         )

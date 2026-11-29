@@ -140,6 +140,31 @@ class BackupCryptoTest {
     // BackupContents
 
     @Test
+    fun contents_keepTheVoiceChoice_andOldBackupsStillOpen() {
+        val withSettings = BackupContents(
+            databaseKey = ByteArray(32), createdMillis = 1, messageCount = 2, database = ByteArray(10), wal = ByteArray(0),
+            settings = mapOf("voice.engine" to "KOKORO", "voice.kokoroSpeaker" to "DORA"),
+        )
+        org.junit.Assert.assertEquals(withSettings.settings, BackupContents.unpack(withSettings.pack()).settings)
+
+        // A backup made before settings were added (format 1).
+        val old = java.io.ByteArrayOutputStream().also { bytes ->
+            java.io.DataOutputStream(java.util.zip.GZIPOutputStream(bytes)).use { out ->
+                out.writeInt(1)
+                out.writeLong(5)
+                out.writeInt(7)
+                for (block in listOf(ByteArray(32), ByteArray(4) { 9 }, ByteArray(0))) {
+                    out.writeInt(block.size)
+                    out.write(block)
+                }
+            }
+        }.toByteArray()
+        val back = BackupContents.unpack(old)
+        org.junit.Assert.assertEquals(7, back.messageCount)
+        org.junit.Assert.assertEquals(emptyMap<String, String>(), back.settings)
+    }
+
+    @Test
     fun contents_packAndUnpack() {
         val original = BackupContents(
             databaseKey = ByteArray(32) { it.toByte() },

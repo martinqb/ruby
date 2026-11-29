@@ -58,6 +58,7 @@ import com.martin.ruby.chat.ChatTurn
 import com.martin.ruby.chat.ChatUi
 import com.martin.ruby.ui.orb.OrbTheme
 import com.martin.ruby.voice.KokoroModel
+import com.martin.ruby.voice.KokoroLanguage
 import com.martin.ruby.voice.KokoroSpeaker
 import com.martin.ruby.voice.SpeakMode
 import com.martin.ruby.voice.VoiceEngine
@@ -453,12 +454,25 @@ private fun VoiceDialog(
                 // The Kokoro voices' status sits with them, whichever voice is chosen, so it's clear
                 // what it belongs to (and Kokoro can be downloaded before switching to it).
                 KokoroDownload(kokoro, onDownloadKokoro, onCancelKokoro)
-                KokoroSpeaker.entries.forEach { speaker ->
-                    Choice(
-                        "Kokoro: ${speaker.label}" + if (speaker == KokoroSpeaker.HEART) " (Ruby's default)" else "",
-                        "Made on this phone; works offline.",
-                        selected = prefs.engine == VoiceEngine.KOKORO && prefs.kokoroSpeaker == speaker,
-                    ) { onSave(prefs.copy(engine = VoiceEngine.KOKORO, kokoroSpeaker = speaker)) }
+                val chosen = prefs.kokoroSpeaker
+                Choice(
+                    "Kokoro: ${chosen.label}" + if (chosen == KokoroSpeaker.DEFAULT) " (Ruby's default)" else "",
+                    "${chosen.sex}, ${chosen.language.label}. Made on this phone; works offline.",
+                    selected = prefs.engine == VoiceEngine.KOKORO,
+                ) { onSave(prefs.copy(engine = VoiceEngine.KOKORO)) }
+                if (chosen.language == KokoroLanguage.SPANISH) {
+                    Text(VoiceBrowserText.spanishNote(chosen), style = MaterialTheme.typography.bodySmall)
+                }
+                var browsing by rememberSaveable { mutableStateOf(false) }
+                OutlinedButton(onClick = { browsing = true }, enabled = kokoro == KokoroModel.State.Installed) {
+                    Text("Browse voices (${KokoroSpeaker.entries.size})")
+                }
+                if (browsing) {
+                    VoiceBrowser(
+                        chosen = if (prefs.engine == VoiceEngine.KOKORO) chosen else null,
+                        onUse = { onSave(prefs.copy(engine = VoiceEngine.KOKORO, kokoroSpeaker = it)) },
+                        onClose = { browsing = false },
+                    )
                 }
                 Choice(
                     VoiceEngine.ANDROID.label,

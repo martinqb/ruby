@@ -152,10 +152,16 @@ Permissions in this phase are sensitive (notifications, Do Not Disturb, health, 
 
 **Test:** away from home on mobile data, ask Ruby "Is my PC on?", then "Open Android Studio", and confirm both work and show up in the log.
 
-## Where we left off (Nov 28, 2026, night)
+## Where we left off (Nov 29, 2026)
 
 - **Phone safety rule:** on Martin's phone, only `adb install -r` (keeps Ruby's data); ask Martin before running anything else there (see the rule at the top of CLAUDE.md). Instrumented tests run on the emulator; on the phone only `adb shell am instrument`, with his OK.
-- **On Martin's phone now:** the `models` build at `2a1926f` (audit fixes), installed with `adb install -r` Nov 28 night; his data, restored from Drive after the wipe, is intact.
+- **On Martin's phone now:** the `voices` build (branch from `models`, so it has the models audit fixes too), installed with `adb install -r` Nov 29; his data, restored from Drive after the wipe, is intact.
+- **Voice browser (`voices` branch, Nov 29, not phone-tested):** Voice settings show the chosen Kokoro voice and **Browse voices (23)**: all 20 American English voices (af_, am_) and the 3 Spanish ones (ef_dora, em_alex, em_santa), grouped by language, each with Play sample and Use this voice.
+  - **No download needed:** Kokoro v1.0's `voices.bin`, already on the phone, holds all 54 voices (about 0.5 MB each); Ruby only listed 2. The browser reads how many voices the file has (its size / 522,240 bytes) and marks any it lacks; em_santa is speaker 53, the last.
+  - **Switching is instant:** the speaker number goes with each line, so the loaded model stays (before, changing voice reloaded Kokoro).
+  - **Spanish:** Ruby's phonemizer was English only (her own dictionary; sherpa-onnx's text path skips unknown words). New `KokoroSpanish`: rule-based Spanish letters to Kokoro's sounds (soft b/d/g, tapped and trilled r, glides, stress by accent or rule, seseo and yeísmo as in Latin America), numbers and times as Spanish words, and a check whether text is Spanish. A Spanish voice reads Spanish text with it; English text in a Spanish voice still goes through the English dictionary, so it sounds accented. Ruby still answers in English unless asked for Spanish; the screen says so when a Spanish voice is chosen. Samples are in each voice's language.
+  - **Kept:** af_heart is the default; saved names HEART and NICOLE unchanged; the choice is now also in Ruby's own Drive backup (backup contents format 2 adds a small settings block; format 1 backups still restore; an older app can't read format 2).
+  - Other languages: a new `KokoroLanguage` entry, its voices in `KokoroSpeaker`, and its own text-to-sounds; the browser adds the section by itself.
 - **Done and merged into main:** Phases 1-6, the orb, the morning briefing, Kokoro voice, reminders, Free mode (Gemini Nano), radio (PR #11), listening modes and the lock-screen orb (PR #12), and now:
   - **Wake word screen fix and iHeartRadio status line** (PR #13, from `wake-fixes`): without "Display over other apps" she checks Android 14+'s "Full screen notifications" access, asks once for it in Voice settings, and with neither she turns the screen on herself; the "WEBN 102.7 stopped in iHeartRadio" line only appears when iHeartRadio stops on its own. Phone tests passed ("Display over other apps" was already on for Ruby during test 1).
   - **Project knowledge** (PR #14): Martin's overview is in her memory as notes ("Who created you?", "What's on your to-do list?" passed on the phone).
@@ -200,7 +206,7 @@ Permissions in this phase are sensitive (notifications, Do Not Disturb, health, 
   5. Snooze one, dismiss (swipe) another, cancel a third; ask "what happened to my reminders?" in each engine.
   6. Reboot the phone with a reminder waiting: it still fires.
   7. Reminders screen shows exact timing on and the alarm health line.
-- **Next:** fix the two reminder bugs on `models` (recent-reminders note first), install with `adb install -r`, then Martin's retest above. Don't merge `models` until it passes. Then **calendar by voice** (below; a first draft is on the `calendar` branch, unfinished, not phone-tested).
+- **Next:** Martin phone-tests the voice browser (merge `voices` into `models` once it passes, or into main after `models`); then fix the two reminder bugs on `models` (recent-reminders note first), install with `adb install -r`, then Martin's retest above. Don't merge `models` until it passes. Then **calendar by voice** (below; a first draft is on the `calendar` branch, unfinished, not phone-tested).
 
 ## Next task: calendar by voice
 
