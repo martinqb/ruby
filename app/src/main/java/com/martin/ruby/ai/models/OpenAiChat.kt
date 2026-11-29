@@ -111,7 +111,7 @@ class OpenAiChat(
      * Whether this model can call tools: asks it to use a harmless clock tool and looks for the
      * call. False if it answers in words instead, or the service says tools aren't supported.
      */
-    suspend fun canUseTools(): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun canUseTools(): Boolean = withContext(Dispatchers.IO) {
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", "You can call tools. When a tool fits, call it instead of answering."))
             .put(JSONObject().put("role", "user").put("content", "What time is it? Use the get_current_time tool."))

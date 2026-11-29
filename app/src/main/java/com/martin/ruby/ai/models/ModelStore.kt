@@ -31,7 +31,7 @@ data class ModelChoices(
     val remoteEndpoint: RemoteEndpoint? get() = remote.firstOrNull { it.id == chosenRemote }
 
     companion object {
-        fun localKey(model: LocalModel) = "local:${model.id}"
+        fun localKey(model: LocalModel) = "local:${model.id}" + (model.chatTemplate?.let { ":" + it.substringAfterLast('/') } ?: "")
         fun remoteKey(endpoint: RemoteEndpoint) = "remote:${endpoint.id}:${endpoint.model}"
     }
 }

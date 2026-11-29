@@ -35,6 +35,11 @@ data class LocalModel(
     val runtime: Runtime = Runtime.LLAMA_CPP,
     /** No longer a phone preset (too big); still listed while its file is on the phone, so it can be deleted. */
     val retired: Boolean = false,
+    /**
+     * llama.cpp only: a chat template bundled in the app's assets, used instead of the one inside
+     * the GGUF file (for example when that one has no tool calling).
+     */
+    val chatTemplate: String? = null,
 )
 
 /** A cloud service or a PC that answers OpenAI-compatible chat requests (OpenRouter, Ollama, LM Studio...). */
@@ -90,7 +95,13 @@ object ModelCatalog {
         fileName = "Hermes-3-Llama-3.2-3B.Q4_K_M.gguf",
         bytes = 2_019_373_888,
         sha256 = "91776fe0f6cd7483d9d5e06162fdd1f8f0262c15ced269791b4d96a655e8a5a2",
+        // The GGUF's own template is plain ChatML with no tools, so llama.cpp couldn't give Hermes
+        // its tools in the <tool_call> format it was trained on (checked Nov 28, 2026).
+        chatTemplate = HERMES_TOOL_TEMPLATE,
     )
+
+    /** Hermes 3's own tool-use chat template, in the app's assets. */
+    const val HERMES_TOOL_TEMPLATE = "chat-templates/hermes-3-tool-use.jinja"
 
     const val RETIRED_NOTE = "Too big for a phone: it warns about memory and can stall. Better on your PC with Ollama " +
         "(see the PC suggestions below). Delete it to free the space."

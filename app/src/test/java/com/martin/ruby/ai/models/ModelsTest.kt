@@ -346,4 +346,18 @@ class ModelsTest {
         assertTrue(e is ClaudeChat.ChatError)
         assertTrue(e!!.message, e.message!!.startsWith("Couldn't reach My PC. Check the address and that it's on. ("))
     }
+
+    @Test
+    fun hermes_getsItsOwnToolTemplate_andIsCheckedAgain() {
+        val hermes = ModelCatalog.HERMES_3_LLAMA_3_2_3B
+        assertEquals(ModelCatalog.HERMES_TOOL_TEMPLATE, hermes.chatTemplate)
+        val template = java.io.File("src/main/assets/" + hermes.chatTemplate).readText()
+        // llama.cpp picks Hermes' tool format when the template has <tool_call> in it.
+        assertTrue(template.contains("<tool_call>"))
+        assertTrue(template.contains("{%- if tools is defined and tools %}"))
+        // A new template means a new tool check: the old "can't use tools" isn't reused.
+        assertEquals("local:hermes-3-llama-3.2-3b-q4km:hermes-3-tool-use.jinja", ModelChoices.localKey(hermes))
+        assertEquals("local:qwen3.5-2b-q4km", ModelChoices.localKey(ModelCatalog.QWEN_3_5_2B))
+        assertNull(ModelCatalog.GEMMA_4_E2B.chatTemplate)
+    }
 }

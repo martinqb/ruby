@@ -200,6 +200,39 @@ class LiteRtChat(private val engine: Engine, private val label: String) : ModelC
         OpenAiChat.Reply(text, actions)
     }
 
+    /** The same check as for other models: asked to use a clock tool, does it call it? Nothing on the phone is changed. */
+    override suspend fun canUseTools(): Boolean = withContext(Dispatchers.Default) {
+        var called = false
+        val clock = object : OpenApiTool {
+            override fun getToolDescriptionJsonString(): String =
+                """{"name":"get_current_time","description":"Gets the current time.","parameters":{"type":"object","properties":{}}}"""
+
+            override fun execute(paramsJsonString: String): String {
+                called = true
+                return "It's 12:00 PM."
+            }
+        }
+        try {
+            engine.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of("You can call tools. When a tool fits, call it instead of answering."),
+                    tools = listOf(tool(clock)),
+                    automaticToolCalling = true,
+                    thinkingConfig = ThinkingConfig(false),
+                )
+            ).use { conversation ->
+                kotlinx.coroutines.withTimeoutOrNull(60_000) {
+                    conversation.sendMessageAsync(Message.user("What time is it? Use the get_current_time tool.")).collect { }
+                } ?: runCatching { conversation.cancelProcess() }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SensingLog.add("Models: tool check for $label failed: ${e.message?.take(200)}")
+        }
+        called
+    }
+
     /** A reminder tool for LiteRT-LM: described like the OpenAI one, run by the phone, only if [ModelSafety] allows. */
     private class PhoneTool(
         private val name: String,

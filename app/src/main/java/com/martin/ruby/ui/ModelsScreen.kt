@@ -80,6 +80,9 @@ data class ModelsActions(
     val onRemoveRemote: (RemoteEndpoint) -> Unit = {},
     /** Tests a Cloud/PC entry (with the key typed, if any); returns what to show. */
     val onTest: suspend (RemoteEndpoint, String?) -> String = { _, _ -> "" },
+    /** "Check again": tests an on-phone model's tool calling (loading it if needed); returns what to show. */
+    val onCheckToolsLocal: suspend (LocalModel) -> String = { "" },
+    val onCheckToolsRemote: suspend (RemoteEndpoint) -> String = { "" },
     val onBack: () -> Unit = {},
 )
 
@@ -166,6 +169,51 @@ fun ModelsScreen(ui: ModelsUi, actions: ModelsActions, modifier: Modifier = Modi
     }
 }
 
+/**
+ * Whether a model can use tools ([works], null until checked: it's checked on its first message),
+ * with "Check again" (or "Check now"), which tests it once more and shows the answer.
+ */
+@Composable
+private fun ToolStatus(works: Boolean?, tag: String, onCheck: suspend () -> String) {
+    val small = MaterialTheme.typography.bodySmall
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag(tag)) {
+        Text(
+            when (works) {
+                true -> "Can use tools: reminders work."
+                false -> "Can't use tools: actions are off with this model."
+                null -> "Tools: not checked yet (checked with its first message)."
+            },
+            style = small,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            enabled = !checking,
+            onClick = {
+                checking = true
+                result = null
+                scope.launch {
+                    result = try {
+                        onCheck()
+                    } catch (e: com.martin.ruby.chat.ClaudeChat.ChatError) {
+                        e.message ?: "It didn't work."
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        "It didn't work: ${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        checking = false
+                    }
+                }
+            },
+            modifier = Modifier.testTag("$tag-check"),
+        ) { Text(if (checking) "Checking…" else if (works == null) "Check now" else "Check again") }
+    }
+    result?.let { Text(it, style = small, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
 @Composable
 private fun LocalModelCard(model: LocalModel, ui: ModelsUi, actions: ModelsActions) {
     val small = MaterialTheme.typography.bodySmall
@@ -191,9 +239,8 @@ private fun LocalModelCard(model: LocalModel, ui: ModelsUi, actions: ModelsActio
             if (fit != null && model.bytes != null) RamCheck.warning(fit, model.bytes, ui.totalRam)?.let {
                 Text(it, style = small, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ram-${model.id}"))
             }
-            val toolsKey = ModelChoices.localKey(model)
-            ui.choices.tools[toolsKey]?.let { works ->
-                Text(if (works) "Can use tools: reminders work." else "Can't use tools: actions are off with this model.", style = small)
+            if (state == LocalModels.State.Ready && (ui.localPossible || model.runtime == com.martin.ruby.ai.models.Runtime.LITERT_LM)) {
+                ToolStatus(ui.choices.tools[ModelChoices.localKey(model)], "tools-${model.id}") { actions.onCheckToolsLocal(model) }
             }
             when (state) {
                 LocalModels.State.NotDownloaded -> Button(onClick = { actions.onDownload(model) }, enabled = ui.localPossible, modifier = Modifier.testTag("download-${model.id}")) {
@@ -317,8 +364,8 @@ private fun RemoteCard(endpoint: RemoteEndpoint, ui: ModelsUi, actions: ModelsAc
                         ModelCatalog.baseUrlProblem(endpoint.baseUrl)?.let { Text(it, style = small, color = MaterialTheme.colorScheme.error) }
                     }
                 }
-                ui.choices.tools[ModelChoices.remoteKey(endpoint)]?.let { works ->
-                    Text(if (works) "Can use tools: reminders work." else "Can't use tools: actions are off with this model.", style = small)
+                if (endpoint.model.isNotBlank()) {
+                    ToolStatus(ui.choices.tools[ModelChoices.remoteKey(endpoint)], "tools-${endpoint.id}") { actions.onCheckToolsRemote(endpoint) }
                 }
                 Row {
                     TextButton(onClick = { editing = true }, modifier = Modifier.testTag("edit-${endpoint.id}")) { Text("Edit") }

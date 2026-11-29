@@ -15,6 +15,7 @@ import com.martin.ruby.ai.AiSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.martin.ruby.ai.models.LocalModels
+import com.martin.ruby.ai.models.ModelEngine
 import com.martin.ruby.ai.models.LocalNetworkPermission
 import com.martin.ruby.ai.models.RemoteEndpoint
 import com.martin.ruby.ai.models.LocalServer
@@ -151,6 +152,13 @@ fun ModelsRoute(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 SensingLog.add("Models: Test connection failed: $err")
                 "It didn't work: ${err.message ?: err.javaClass.simpleName}"
             }
+        },
+        onCheckToolsLocal = { m -> ModelEngine.checkTools(context, m) },
+        onCheckToolsRemote = { e ->
+            if (needsLocalNetwork(e)) {
+                askLocalNetwork.launch(LocalNetworkPermission.NAME)
+                LocalNetworkPermission.ASK
+            } else ModelEngine.checkTools(context, e)
         },
         onBack = onBack,
     )

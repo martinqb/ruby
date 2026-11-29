@@ -27,6 +27,9 @@ interface ModelChat {
         onFirstToken: () -> Unit = {},
         onText: (String) -> Unit,
     ): OpenAiChat.Reply
+
+    /** Whether this model really calls a tool when asked to (one short test request). */
+    suspend fun canUseTools(): Boolean
 }
 
 /**
@@ -69,8 +72,8 @@ object ModelEngine {
                         } catch (e: IllegalStateException) {
                             throw ClaudeChat.ChatError(e.message ?: "The on-phone model couldn't start.")
                         }
-                        // Gemma 4 calls tools natively through LiteRT-LM; no check needed.
-                        Ready(LiteRtChat(loaded, label), label, toolsOn = true, lite = true)
+                        val chat = LiteRtChat(loaded, label)
+                        Ready(chat, label, toolsFor(store, ModelChoices.localKey(model), choices, chat), lite = true)
                     }
                     Runtime.LLAMA_CPP -> {
                         try {
@@ -99,11 +102,48 @@ object ModelEngine {
         }
     }
 
-    private suspend fun toolsFor(store: ModelStore, key: String, choices: ModelChoices, chat: OpenAiChat): Boolean =
-        choices.tools[key] ?: chat.canUseTools().also { works ->
-            SensingLog.add("Models: $key " + if (works) "can use tools." else "can't use tools; actions are off with it.")
-            store.setTools(key, works)
+    private suspend fun toolsFor(store: ModelStore, key: String, choices: ModelChoices, chat: ModelChat): Boolean =
+        choices.tools[key] ?: checked(store, key, chat)
+
+    private suspend fun checked(store: ModelStore, key: String, chat: ModelChat): Boolean = chat.canUseTools().also { works ->
+        SensingLog.add("Models: $key " + if (works) "can use tools." else "can't use tools; actions are off with it.")
+        store.setTools(key, works)
+    }
+
+    /**
+     * "Check again" on the Models screen: loads [model] if needed and tests its tool calling
+     * once more, remembering the answer. Returns what to show. Throws [ClaudeChat.ChatError].
+     */
+    suspend fun checkTools(context: Context, model: LocalModel): String {
+        val store = ModelStore(context)
+        val label = "${model.name} on the phone"
+        val chat: ModelChat = try {
+            when (model.runtime) {
+                Runtime.LITERT_LM -> LiteRtChat(LiteRtRunner.ensure(context, model), label)
+                Runtime.LLAMA_CPP -> {
+                    LocalServer.ensure(context, model)
+                    OpenAiChat(LocalServer.baseUrl(), LocalServer.apiKey(), model.id, label, local = true)
+                }
+            }
+        } catch (e: IllegalStateException) {
+            throw ClaudeChat.ChatError(e.message ?: "The on-phone model couldn't start.")
         }
+        LocalServer.touch()
+        LiteRtRunner.touch()
+        return toolsWords(checked(store, ModelChoices.localKey(model), chat))
+    }
+
+    /** "Check again" for a Cloud or PC entry. Throws [ClaudeChat.ChatError]. */
+    suspend fun checkTools(context: Context, e: RemoteEndpoint): String {
+        val store = ModelStore(context)
+        if (e.model.isBlank()) throw ClaudeChat.ChatError("Add a model name first.")
+        if (LocalNetworkPermission.neededFor(e.baseUrl) && !LocalNetworkPermission.granted(context)) {
+            throw ClaudeChat.ChatError(LocalNetworkPermission.ASK)
+        }
+        return toolsWords(checked(store, ModelChoices.remoteKey(e), OpenAiChat(e.baseUrl, store.loadKey(e.id), e.model, "${e.model} on ${e.name}")))
+    }
+
+    fun toolsWords(works: Boolean) = if (works) "Can use tools: reminders work." else "Can't use tools: actions are off with this model."
 
     /** The current date and time, as every model's instructions state it ("Saturday, November 28, 2026, 5:20 PM (America/New_York)"). */
     fun dateTime(now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault())): String =

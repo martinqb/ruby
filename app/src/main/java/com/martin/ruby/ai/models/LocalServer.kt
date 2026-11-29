@@ -51,6 +51,13 @@ object LocalServer {
     fun baseUrl() = "http://127.0.0.1:$PORT/v1"
     fun apiKey() = key
 
+    /** A bundled chat template ([LocalModel.chatTemplate]), copied out of the app's assets so llama-server can read it. */
+    private fun template(context: Context, asset: String): File {
+        val out = File(context.cacheDir, asset.substringAfterLast('/'))
+        context.assets.open(asset).use { input -> out.outputStream().use { input.copyTo(it) } }
+        return out
+    }
+
     private fun program(context: Context) = File(context.applicationInfo.nativeLibraryDir, "libllama_server_exe.so")
 
     /** Whether this build has llama.cpp for this phone (arm64 phones; not the x86 emulator). */
@@ -89,7 +96,7 @@ object LocalServer {
                 "--jinja",
                 "--reasoning-budget", "0",
                 "--no-webui",
-            )
+            ) + (model.chatTemplate?.let { listOf("--chat-template-file", template(app, it).path) } ?: emptyList())
             _status.value = Status.Loading(model.name)
             SensingLog.add("Models: loading ${model.name} on the phone.")
             val started = System.currentTimeMillis()
