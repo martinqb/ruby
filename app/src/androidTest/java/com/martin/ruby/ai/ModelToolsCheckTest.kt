@@ -123,6 +123,17 @@ class ModelToolsCheckTest {
         LiteRtRunner.stop()
     }
 
+    /** The tool check the Models screen's "Check now" runs for Gemma (nothing on the phone changes). */
+    @Test
+    fun gemma_toolCheck() = runBlocking {
+        val model = ModelCatalog.GEMMA_4_E2B
+        if (!LocalModels.isReady(app, model)) return@runBlocking log("Gemma 4 E2B isn't downloaded; skipped.")
+        val chat = com.martin.ruby.ai.models.LiteRtChat(LiteRtRunner.ensure(app, model), "Gemma 4 E2B on the phone")
+        val started = android.os.SystemClock.elapsedRealtime()
+        log("== Gemma tool check: ${chat.canUseTools()} in ${android.os.SystemClock.elapsedRealtime() - started} ms")
+        LiteRtRunner.stop()
+    }
+
     /** Ruby's real reminder tools, read-only: list_reminders runs for real; set and cancel are only recorded. */
     @Test
     fun gemma_withTheRealTools_readOnly() = runBlocking {
