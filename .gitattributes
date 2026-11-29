@@ -1,0 +1,2 @@
+# Chat templates: their line breaks are part of the prompt, so never CRLF.
+*.jinja text eol=lf
